@@ -1,0 +1,801 @@
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/main.ts
+var main_exports = {};
+__export(main_exports, {
+  default: () => SidianPlugin
+});
+module.exports = __toCommonJS(main_exports);
+var import_obsidian = require("obsidian");
+var API_URL = "https://sidian.app";
+var SIDIAN_ICON_INNER = `
+  <rect width="32" height="32" rx="7" fill="#09090b"/>
+  <polygon points="11,6 21,6 25,13 7,13" fill="#a78bfa"/>
+  <polygon points="7,13 11,6 16,13" fill="#8b5cf6"/>
+  <polygon points="21,6 25,13 16,13" fill="#c4b5fd" opacity="0.8"/>
+  <polygon points="7,13 16,13 16,28" fill="#6d28d9"/>
+  <polygon points="16,13 25,13 16,28" fill="#7c3aed"/>
+  <line x1="7" y1="13" x2="25" y2="13" stroke="#09090b" stroke-width="0.8"/>
+  <line x1="16" y1="13" x2="16" y2="28" stroke="#09090b" stroke-width="0.5" opacity="0.4"/>
+`;
+var SIDIAN_ICON = `<g transform="scale(3.125)">${SIDIAN_ICON_INNER}</g>`;
+var DEFAULT_SETTINGS = {
+  apiKey: "",
+  siteId: "",
+  deviceId: "",
+  deviceLabel: "",
+  autoSync: true,
+  syncIntervalMinutes: 5,
+  includeFolders: "",
+  excludeFolders: ""
+};
+var BINARY_MIME = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  pdf: "application/pdf",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4",
+  flac: "audio/flac",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  mov: "video/quicktime",
+  zip: "application/zip"
+};
+var DEBOUNCE_MS = 2e3;
+var NOTICE_COLORS = {
+  green: { border: "rgb(34, 197, 94)", bg: "rgba(34, 197, 94, 0.09)" },
+  purple: { border: "rgb(168, 85, 247)", bg: "rgba(168, 85, 247, 0.09)" },
+  red: { border: "rgb(239, 68, 68)", bg: "rgba(239, 68, 68, 0.09)" }
+};
+function latchNotice(message, color, duration = 6e3) {
+  const n = new import_obsidian.Notice(message, duration);
+  if (color) {
+    const { border, bg } = NOTICE_COLORS[color];
+    n.noticeEl.style.borderLeft = `3px solid ${border}`;
+    n.noticeEl.style.background = bg;
+  }
+  return n;
+}
+var SidianPlugin = class extends import_obsidian.Plugin {
+  constructor() {
+    super(...arguments);
+    this.settings = DEFAULT_SETTINGS;
+    this.pendingPush = /* @__PURE__ */ new Set();
+    this.pendingDeletions = /* @__PURE__ */ new Set();
+    this.pendingRenames = /* @__PURE__ */ new Map();
+    // from → to
+    this.debounceTimers = /* @__PURE__ */ new Map();
+    this.suppressedPaths = /* @__PURE__ */ new Set();
+    // paths we just wrote — ignore their modify events
+    this.isSyncing = false;
+  }
+  async onload() {
+    (0, import_obsidian.addIcon)("sidian", SIDIAN_ICON);
+    await this.loadSettings();
+    if (!this.settings.deviceId) {
+      this.settings.deviceId = crypto.randomUUID();
+      this.settings.deviceLabel = `Obsidian (${navigator.platform})`;
+      await this.saveSettings();
+    }
+    this.addRibbonIcon("sidian", "Sync with Sidian", (evt) => {
+      const menu = new import_obsidian.Menu();
+      menu.addItem(
+        (item) => item.setTitle("Sync active note").setIcon("file").onClick(() => this.syncActiveFile())
+      );
+      menu.addItem(
+        (item) => item.setTitle("Sync all notes").setIcon("files").onClick(() => this.runSync({ manual: true }))
+      );
+      menu.showAtMouseEvent(evt);
+    });
+    this.addCommand({
+      id: "sync-vault",
+      name: "Sync vault",
+      callback: () => this.runSync({ manual: true })
+    });
+    this.addCommand({
+      id: "sync-full",
+      name: "Full sync (reset cursor)",
+      callback: () => this.runSync({ fullPush: true, manual: true })
+    });
+    this.addCommand({
+      id: "sync-active-file",
+      name: "Sync active file",
+      callback: () => this.syncActiveFile()
+    });
+    this.addCommand({
+      id: "resolve-conflicts",
+      name: "Resolve conflicts in current file",
+      callback: () => this.resolveConflictsInActiveFile()
+    });
+    this.addCommand({
+      id: "find-conflicts",
+      name: "Find all files with conflicts",
+      callback: () => this.findAndResolveConflicts()
+    });
+    this.addSettingTab(new SidianSettingTab(this.app, this));
+    this.registerEvent(
+      this.app.vault.on("modify", (file) => this.onFileChange(file))
+    );
+    this.registerEvent(
+      this.app.vault.on("create", (file) => this.onFileChange(file))
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => this.onFileDelete(file))
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => this.onFileRename(file, oldPath))
+    );
+    if (this.settings.autoSync) {
+      this.registerInterval(
+        window.setInterval(() => this.runSync(), this.settings.syncIntervalMinutes * 60 * 1e3)
+      );
+    }
+    this.runSync();
+  }
+  // ---------------------------------------------------------------------------
+  // Vault events
+  // ---------------------------------------------------------------------------
+  onFileChange(file) {
+    if (!(file instanceof import_obsidian.TFile)) return;
+    if (this.suppressedPaths.has(file.path)) return;
+    if (!this.shouldSync(file.path)) return;
+    const existing = this.debounceTimers.get(file.path);
+    if (existing) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      this.debounceTimers.delete(file.path);
+      this.pendingPush.add(file.path);
+      if (!this.isSyncing) this.runSync();
+    }, DEBOUNCE_MS);
+    this.debounceTimers.set(file.path, timer);
+  }
+  onFileDelete(file) {
+    if (!(file instanceof import_obsidian.TFile)) return;
+    if (!this.shouldSync(file.path)) return;
+    this.pendingPush.delete(file.path);
+    this.pendingDeletions.add(file.path);
+    if (!this.isSyncing) this.runSync();
+  }
+  onFileRename(file, oldPath) {
+    if (!(file instanceof import_obsidian.TFile)) return;
+    const newPath = file.path;
+    const fromSynced = this.shouldSync(oldPath);
+    const toSynced = this.shouldSync(newPath);
+    if (fromSynced && toSynced) {
+      let origin = oldPath;
+      for (const [from, to] of this.pendingRenames) {
+        if (to === oldPath) {
+          origin = from;
+          this.pendingRenames.delete(from);
+          break;
+        }
+      }
+      this.pendingRenames.set(origin, newPath);
+      this.pendingPush.delete(oldPath);
+      this.pendingDeletions.delete(oldPath);
+    } else if (fromSynced) {
+      this.pendingDeletions.add(oldPath);
+      this.pendingRenames.delete(oldPath);
+    } else if (toSynced) {
+      this.pendingPush.add(newPath);
+    }
+    if (!this.isSyncing) this.runSync();
+  }
+  // ---------------------------------------------------------------------------
+  // Sync cycle
+  // ---------------------------------------------------------------------------
+  async runSync(opts = {}) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o;
+    if (!this.validateSettings()) return;
+    if (this.isSyncing) return;
+    this.isSyncing = true;
+    try {
+      const state = await this.getSyncState();
+      const isFirstSync = !state.cursor || opts.fullPush;
+      const pushPaths = new Set(this.pendingPush);
+      const deletionPaths = new Set(this.pendingDeletions);
+      const renamePairs = new Map(this.pendingRenames);
+      this.pendingPush.clear();
+      this.pendingDeletions.clear();
+      this.pendingRenames.clear();
+      let filesToPush;
+      if (isFirstSync) {
+        filesToPush = this.app.vault.getFiles().filter((f) => this.shouldSync(f.path));
+      } else {
+        filesToPush = Array.from(pushPaths).map((p) => this.app.vault.getAbstractFileByPath(p)).filter((f) => f instanceof import_obsidian.TFile);
+      }
+      const pushFiles = (await Promise.all(filesToPush.map((f) => this.buildPushFile(f)))).filter((f) => f !== null);
+      if (pushFiles.length === 0 && deletionPaths.size === 0 && renamePairs.size === 0 && !isFirstSync) {
+        if (opts.manual) latchNotice("Sidian: nothing to sync", null, 6e3);
+        return;
+      }
+      const renames = isFirstSync ? [] : Array.from(renamePairs.entries()).map(([from, to]) => ({ from, to }));
+      const body = {
+        siteId: this.settings.siteId,
+        files: pushFiles,
+        deletedPaths: Array.from(deletionPaths),
+        renames,
+        deviceId: this.settings.deviceId,
+        deviceLabel: this.settings.deviceLabel || `Obsidian (${navigator.platform})`,
+        cursor: isFirstSync ? null : state.cursor
+      };
+      const res = await fetch(`${API_URL}/api/v1/sync`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${this.settings.apiKey}`
+        },
+        body: JSON.stringify(body)
+      });
+      if (res.status === 402) {
+        const err = await res.json().catch(() => ({}));
+        latchNotice(`Sidian: plan limit reached \u2014 ${(_a = err.error) != null ? _a : "upgrade your plan"}`, "red");
+        return;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        latchNotice(`Sidian: sync failed (${res.status}) \u2014 ${(_b = err.error) != null ? _b : "unknown error"}`, "red");
+        console.error("[Sidian] server error", res.status, err);
+        pushPaths.forEach((p) => this.pendingPush.add(p));
+        deletionPaths.forEach((p) => this.pendingDeletions.add(p));
+        renamePairs.forEach((to, from) => this.pendingRenames.set(from, to));
+        return;
+      }
+      const data = await res.json();
+      const conflictPaths = /* @__PURE__ */ new Set();
+      const conflictFiles = [];
+      for (const conflict of (_c = data.conflicts) != null ? _c : []) {
+        const localFile = this.app.vault.getAbstractFileByPath(conflict.path);
+        if (!(localFile instanceof import_obsidian.TFile)) continue;
+        try {
+          if (isBinaryExtension(localFile.extension)) {
+            const localContent = arrayBufferToBase64(await this.app.vault.readBinary(localFile));
+            const cpPath = conflictCopyPath(conflict.path, conflict.serverClientUpdatedAt);
+            await this.ensureParentFolder(cpPath);
+            await this.app.vault.createBinary(cpPath, base64ToArrayBuffer(localContent));
+            latchNotice(`Sidian: binary conflict on "${conflict.path}" \u2014 your version saved as conflict copy`, "red");
+          } else {
+            const localContent = await this.app.vault.read(localFile);
+            const serverPulled = (_d = data.pull) == null ? void 0 : _d.find((p) => p.path === conflict.path);
+            const serverContent = (_e = serverPulled == null ? void 0 : serverPulled.content) != null ? _e : "";
+            const markers = `<<<<<<< Your changes
+${localContent}
+=======
+${serverContent}
+>>>>>>> Server`;
+            this.suppressedPaths.add(conflict.path);
+            window.setTimeout(() => this.suppressedPaths.delete(conflict.path), DEBOUNCE_MS + 500);
+            await this.app.vault.modify(localFile, markers);
+            conflictPaths.add(conflict.path);
+            conflictFiles.push(localFile);
+          }
+        } catch (e) {
+          console.error("[Sidian] failed to handle conflict for", conflict.path, e);
+        }
+      }
+      if (conflictFiles.length > 0) {
+        const n = conflictFiles.length;
+        const notice = latchNotice(
+          `Sidian: ${n} conflict${n !== 1 ? "s" : ""} \u2014 click to resolve`,
+          "red",
+          0
+        );
+        notice.noticeEl.style.cursor = "pointer";
+        notice.noticeEl.addEventListener("click", () => {
+          notice.hide();
+          new ConflictModal(this.app, this, conflictFiles[0]).open();
+        });
+      }
+      for (const pulled of (_f = data.pull) != null ? _f : []) {
+        if (conflictPaths.has(pulled.path)) continue;
+        if (!this.shouldSync(pulled.path)) continue;
+        try {
+          await this.writePulledFile(pulled);
+        } catch (e) {
+          console.error("[Sidian] failed to write pulled file", pulled.path, e);
+        }
+      }
+      for (const deletedPath of (_g = data.deletions) != null ? _g : []) {
+        if (pushPaths.has(deletedPath)) continue;
+        const localFile = this.app.vault.getAbstractFileByPath(deletedPath);
+        if (localFile instanceof import_obsidian.TFile) {
+          try {
+            await this.app.vault.delete(localFile);
+          } catch (e) {
+            console.error("[Sidian] failed to delete", deletedPath, e);
+          }
+        }
+      }
+      if (data.newCursor) {
+        await this.saveSyncState({
+          cursor: data.newCursor,
+          lastSyncAt: (/* @__PURE__ */ new Date()).toISOString(),
+          lastPushed: (_h = data.processed) != null ? _h : 0,
+          lastPulled: (_j = (_i = data.pull) == null ? void 0 : _i.length) != null ? _j : 0,
+          lastErrors: (_l = (_k = data.errors) == null ? void 0 : _k.length) != null ? _l : 0
+        });
+      }
+      if (data.errors && data.errors.length > 0) {
+        latchNotice(`Sidian: synced with ${data.errors.length} error(s). Check console.`, "red", 8e3);
+        console.error("[Sidian] sync errors", data.errors);
+      } else {
+        const pulled = (_n = (_m = data.pull) == null ? void 0 : _m.length) != null ? _n : 0;
+        const pushed = (_o = data.processed) != null ? _o : 0;
+        if (pushed > 0) latchNotice(`Sidian: \u2191 ${pushed}`, "green", 8e3);
+        if (pulled > 0) latchNotice(`Sidian: \u2193 ${pulled}`, "purple", 8e3);
+        if (pushed === 0 && pulled === 0 && opts.manual) {
+          latchNotice("Sidian: nothing to sync", null, 6e3);
+        }
+      }
+    } catch (e) {
+      latchNotice("Sidian: sync failed. Check console.", "red");
+      console.error("[Sidian]", e);
+    } finally {
+      this.isSyncing = false;
+    }
+  }
+  async syncActiveFile() {
+    if (!this.validateSettings()) return;
+    const active = this.app.workspace.getActiveFile();
+    if (!active) {
+      new import_obsidian.Notice("Sidian: no active file.", 6e3);
+      return;
+    }
+    this.pendingPush.add(active.path);
+    await this.runSync({ manual: true });
+  }
+  async resolveConflictsInActiveFile() {
+    const active = this.app.workspace.getActiveFile();
+    if (!active) {
+      new import_obsidian.Notice("Sidian: no active file.");
+      return;
+    }
+    if (active.extension !== "md") {
+      new import_obsidian.Notice("Sidian: only markdown files can have conflicts.");
+      return;
+    }
+    const content = await this.app.vault.read(active);
+    const blocks = parseConflicts(content);
+    if (blocks.length === 0) {
+      new import_obsidian.Notice("Sidian: no conflicts found in this file.");
+      return;
+    }
+    new ConflictModal(this.app, this, active).open();
+  }
+  async findAndResolveConflicts() {
+    const files = this.app.vault.getMarkdownFiles();
+    const results = [];
+    for (const f of files) {
+      const c = await this.app.vault.read(f);
+      if (c.includes("<<<<<<< Your changes")) results.push(f);
+    }
+    if (results.length === 0) {
+      new import_obsidian.Notice("Sidian: no conflict files found.");
+      return;
+    }
+    new import_obsidian.Notice(`Sidian: found ${results.length} file${results.length !== 1 ? "s" : ""} with conflicts`);
+    new ConflictModal(this.app, this, results[0]).open();
+  }
+  // ---------------------------------------------------------------------------
+  // File helpers
+  // ---------------------------------------------------------------------------
+  async buildPushFile(file) {
+    var _a;
+    try {
+      const binary = isBinaryExtension(file.extension);
+      const clientUpdatedAt = new Date(file.stat.mtime).toISOString();
+      if (binary) {
+        const buffer = await this.app.vault.readBinary(file);
+        const content = arrayBufferToBase64(buffer);
+        const checksum = await sha256Binary(buffer);
+        return {
+          path: file.path,
+          content,
+          checksum,
+          clientUpdatedAt,
+          isBinary: true,
+          mimeType: (_a = BINARY_MIME[file.extension.toLowerCase()]) != null ? _a : "application/octet-stream"
+        };
+      } else {
+        const content = await this.app.vault.read(file);
+        const checksum = await sha256(content);
+        return { path: file.path, content, checksum, clientUpdatedAt, isBinary: false };
+      }
+    } catch (e) {
+      console.error("[Sidian] failed to read file", file.path, e);
+      return null;
+    }
+  }
+  async writePulledFile(pulled) {
+    this.suppressedPaths.add(pulled.path);
+    window.setTimeout(() => this.suppressedPaths.delete(pulled.path), DEBOUNCE_MS + 500);
+    await this.ensureParentFolder(pulled.path);
+    const existing = this.app.vault.getAbstractFileByPath(pulled.path);
+    if (pulled.isBinary) {
+      const buffer = base64ToArrayBuffer(pulled.content);
+      if (existing instanceof import_obsidian.TFile) {
+        await this.app.vault.modifyBinary(existing, buffer);
+      } else {
+        await this.app.vault.createBinary(pulled.path, buffer);
+      }
+    } else {
+      if (existing instanceof import_obsidian.TFile) {
+        await this.app.vault.modify(existing, pulled.content);
+      } else {
+        await this.app.vault.create(pulled.path, pulled.content);
+      }
+    }
+  }
+  async ensureParentFolder(filePath) {
+    const parts = filePath.split("/");
+    parts.pop();
+    let current = "";
+    for (const part of parts) {
+      current = current ? `${current}/${part}` : part;
+      if (!this.app.vault.getAbstractFileByPath(current)) {
+        await this.app.vault.createFolder(current).catch(() => {
+        });
+      }
+    }
+  }
+  // ---------------------------------------------------------------------------
+  // Selective sync
+  // ---------------------------------------------------------------------------
+  shouldSync(path) {
+    const includes = this.getIncludeFolders();
+    const excludes = this.getExcludeFolders();
+    if (excludes.some((f) => path === f || path.startsWith(f + "/"))) return false;
+    if (includes.length > 0) {
+      return includes.some((f) => path === f || path.startsWith(f + "/"));
+    }
+    return true;
+  }
+  getIncludeFolders() {
+    return this.settings.includeFolders.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  getExcludeFolders() {
+    return this.settings.excludeFolders.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  // ---------------------------------------------------------------------------
+  // Settings & sync state
+  // ---------------------------------------------------------------------------
+  async loadSettings() {
+    var _a;
+    const raw = (_a = await this.loadData()) != null ? _a : {};
+    const { __syncStates, ...settingsRaw } = raw;
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw);
+  }
+  async saveSettings() {
+    var _a;
+    const raw = (_a = await this.loadData()) != null ? _a : {};
+    const { __syncStates } = raw;
+    await this.saveData({ ...this.settings, __syncStates: __syncStates != null ? __syncStates : {} });
+  }
+  async getSyncState() {
+    var _a;
+    const raw = await this.loadData();
+    const states = (_a = (raw != null ? raw : {}).__syncStates) != null ? _a : {};
+    const s = states[this.settings.siteId];
+    return s != null ? s : { cursor: null, lastSyncAt: null, lastPushed: 0, lastPulled: 0, lastErrors: 0 };
+  }
+  async saveSyncState(state) {
+    var _a, _b;
+    const raw = (_a = await this.loadData()) != null ? _a : {};
+    const states = (_b = raw.__syncStates) != null ? _b : {};
+    await this.saveData({ ...raw, __syncStates: { ...states, [this.settings.siteId]: state } });
+  }
+  validateSettings() {
+    if (!this.settings.apiKey || !this.settings.siteId) {
+      new import_obsidian.Notice("Sidian: configure your API key and Site ID in settings.");
+      return false;
+    }
+    return true;
+  }
+};
+function diffLines(a, b) {
+  const aLines = a.split("\n").slice(0, 400);
+  const bLines = b.split("\n").slice(0, 400);
+  const m = aLines.length, n = bLines.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i2 = m - 1; i2 >= 0; i2--) {
+    for (let j2 = n - 1; j2 >= 0; j2--) {
+      dp[i2][j2] = aLines[i2] === bLines[j2] ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
+    }
+  }
+  const result = [];
+  let i = 0, j = 0;
+  while (i < m && j < n) {
+    if (aLines[i] === bLines[j]) {
+      result.push({ type: "same", text: aLines[i] });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      result.push({ type: "mine", text: aLines[i++] });
+    } else {
+      result.push({ type: "theirs", text: bLines[j++] });
+    }
+  }
+  while (i < m) result.push({ type: "mine", text: aLines[i++] });
+  while (j < n) result.push({ type: "theirs", text: bLines[j++] });
+  return result;
+}
+function buildHunks(diff, context = 3) {
+  const changed = /* @__PURE__ */ new Set();
+  diff.forEach((l, i) => {
+    if (l.type !== "same") changed.add(i);
+  });
+  if (changed.size === 0) return [];
+  const visible = /* @__PURE__ */ new Set();
+  changed.forEach((i) => {
+    for (let k = Math.max(0, i - context); k <= Math.min(diff.length - 1, i + context); k++) {
+      visible.add(k);
+    }
+  });
+  const result = [];
+  let prev = -1;
+  Array.from(visible).sort((a, b) => a - b).forEach((i) => {
+    if (prev !== -1 && i > prev + 1) result.push({ type: "separator", skipped: i - prev - 1 });
+    result.push({ type: "line", line: diff[i] });
+    prev = i;
+  });
+  return result;
+}
+function parseConflicts(content) {
+  const blocks = [];
+  const regex = /<<<<<<< Your changes\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n>>>>>>> Server/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    blocks.push({ mine: match[1], theirs: match[2], raw: match[0] });
+  }
+  return blocks;
+}
+var ConflictModal = class extends import_obsidian.Modal {
+  constructor(app, plugin, file) {
+    super(app);
+    this.content = "";
+    this.blocks = [];
+    this.index = 0;
+    this.plugin = plugin;
+    this.file = file;
+    this.modalEl.addClass("sidian-conflict-modal");
+  }
+  async onOpen() {
+    this.content = await this.app.vault.read(this.file);
+    this.blocks = parseConflicts(this.content);
+    if (this.blocks.length === 0) {
+      this.contentEl.createEl("p", { text: "No conflicts found in this file." });
+      return;
+    }
+    this.render();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+  render() {
+    const { contentEl } = this;
+    contentEl.empty();
+    const block = this.blocks[this.index];
+    const diff = diffLines(block.mine, block.theirs);
+    const hunks = buildHunks(diff);
+    const header = contentEl.createDiv({ cls: "sidian-conflict-header" });
+    header.createEl("span", { text: this.file.basename, cls: "sidian-conflict-filename" });
+    header.createEl("span", {
+      text: `${this.index + 1} / ${this.blocks.length}`,
+      cls: "sidian-conflict-counter"
+    });
+    const legend = contentEl.createDiv({ cls: "sidian-conflict-legend" });
+    legend.createEl("span", { text: "\u2212 Your version", cls: "latch-legend-mine" });
+    legend.createEl("span", { text: "+ Server version", cls: "latch-legend-theirs" });
+    const diffEl = contentEl.createEl("pre", { cls: "sidian-conflict-diff" });
+    if (hunks.length === 0) {
+      diffEl.createEl("div", { text: "(no differences detected)", cls: "sidian-diff-separator" });
+    } else {
+      for (const item of hunks) {
+        if (item.type === "separator") {
+          diffEl.createEl("div", {
+            text: `\xB7\xB7\xB7 ${item.skipped} unchanged line${item.skipped === 1 ? "" : "s"} \xB7\xB7\xB7`,
+            cls: "sidian-diff-separator"
+          });
+        } else if (item.line) {
+          const l = item.line;
+          const row = diffEl.createEl("div", { cls: `sidian-diff-line sidian-diff-${l.type}` });
+          row.createEl("span", {
+            text: l.type === "mine" ? "\u2212" : l.type === "theirs" ? "+" : " ",
+            cls: "sidian-diff-prefix"
+          });
+          row.createEl("span", { text: l.text });
+        }
+      }
+    }
+    const footer = contentEl.createDiv({ cls: "sidian-conflict-footer" });
+    const keepMine = footer.createEl("button", { text: "Keep mine", cls: "sidian-btn-mine" });
+    keepMine.addEventListener("click", () => this.choose("mine"));
+    const keepTheirs = footer.createEl("button", { text: "Keep theirs", cls: "sidian-btn-theirs" });
+    keepTheirs.addEventListener("click", () => this.choose("theirs"));
+  }
+  async choose(side) {
+    const block = this.blocks[this.index];
+    const replacement = side === "mine" ? block.mine : block.theirs;
+    this.content = this.content.replace(block.raw, replacement);
+    this.blocks.splice(this.index, 1);
+    if (this.blocks.length === 0) {
+      await this.app.vault.modify(this.file, this.content);
+      this.plugin.pendingPush.add(this.file.path);
+      this.close();
+      new import_obsidian.Notice(`Sidian: all conflicts resolved in "${this.file.basename}" \u2014 syncing\u2026`);
+      this.plugin.runSync();
+    } else {
+      if (this.index >= this.blocks.length) this.index = this.blocks.length - 1;
+      this.render();
+    }
+  }
+};
+var SidianSettingTab = class extends import_obsidian.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    const header = containerEl.createDiv({ cls: "sidian-settings-header" });
+    header.style.cssText = "display:flex;align-items:center;gap:10px;margin-bottom:24px;";
+    const logoWrap = header.createDiv();
+    logoWrap.style.cssText = "flex-shrink:0;width:32px;height:32px;";
+    logoWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">${SIDIAN_ICON_INNER}</svg>`;
+    const titleWrap = header.createDiv();
+    titleWrap.createEl("div", { text: "Sidian", attr: { style: "font-size:18px;font-weight:600;line-height:1.2;" } });
+    titleWrap.createEl("div", { text: "Private publishing for Obsidian", attr: { style: "font-size:12px;opacity:0.5;margin-top:2px;" } });
+    containerEl.createEl("h3", { text: "Account" });
+    new import_obsidian.Setting(containerEl).setName("API key").setDesc("Found in your Sidian dashboard under Settings \u2192 API").addText(
+      (text) => text.setPlaceholder("latch_\u2026").setValue(this.plugin.settings.apiKey).onChange(async (v) => {
+        this.plugin.settings.apiKey = v.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("Site ID").setDesc("The Sidian site to sync this vault to").addText(
+      (text) => text.setPlaceholder("cuid\u2026").setValue(this.plugin.settings.siteId).onChange(async (v) => {
+        this.plugin.settings.siteId = v.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+    const statusSetting = new import_obsidian.Setting(containerEl).setName("Connection").setDesc("\u2014").addButton(
+      (btn) => btn.setButtonText("Test").onClick(async () => {
+        btn.setButtonText("\u2026").setDisabled(true);
+        try {
+          const info = await this.fetchStatus();
+          if (info) {
+            statusSetting.setDesc(`\u2713 Connected \u2014 ${info.site.name} \xB7 ${info.user.plan} plan`);
+          } else {
+            statusSetting.setDesc("\u2717 Could not connect \u2014 check API key and Site ID");
+          }
+        } finally {
+          btn.setButtonText("Test").setDisabled(false);
+        }
+      })
+    );
+    if (this.plugin.settings.apiKey && this.plugin.settings.siteId) {
+      this.fetchStatus().then((info) => {
+        if (info) statusSetting.setDesc(`\u2713 ${info.site.name} \xB7 ${info.user.plan} plan`);
+        else statusSetting.setDesc("\u2717 Invalid credentials");
+      });
+    }
+    containerEl.createEl("h3", { text: "This device" });
+    new import_obsidian.Setting(containerEl).setName("Device name").setDesc("Shown in your Sidian dashboard").addText(
+      (text) => text.setPlaceholder(`Obsidian (${navigator.platform})`).setValue(this.plugin.settings.deviceLabel).onChange(async (v) => {
+        this.plugin.settings.deviceLabel = v;
+        await this.plugin.saveSettings();
+      })
+    );
+    containerEl.createEl("h3", { text: "Sync" });
+    new import_obsidian.Setting(containerEl).setName("Auto-sync").setDesc("Sync automatically when files change and on a timer").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.autoSync).onChange(async (v) => {
+        this.plugin.settings.autoSync = v;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("Sync interval (minutes)").setDesc("Background sync frequency (requires restart to apply)").addText(
+      (text) => text.setPlaceholder("5").setValue(String(this.plugin.settings.syncIntervalMinutes)).onChange(async (v) => {
+        const n = parseInt(v);
+        if (!isNaN(n) && n > 0) {
+          this.plugin.settings.syncIntervalMinutes = n;
+          await this.plugin.saveSettings();
+        }
+      })
+    );
+    containerEl.createEl("h3", { text: "Selective sync" });
+    new import_obsidian.Setting(containerEl).setName("Include folders").setDesc("Only sync these folders (comma-separated). Leave empty to sync everything.").addText(
+      (text) => text.setPlaceholder("Work, Projects/Active").setValue(this.plugin.settings.includeFolders).onChange(async (v) => {
+        this.plugin.settings.includeFolders = v;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("Exclude folders").setDesc("Never sync these folders (comma-separated)").addText(
+      (text) => text.setPlaceholder("Private, Archive").setValue(this.plugin.settings.excludeFolders).onChange(async (v) => {
+        this.plugin.settings.excludeFolders = v;
+        await this.plugin.saveSettings();
+      })
+    );
+    containerEl.createEl("h3", { text: "Status" });
+    this.plugin.getSyncState().then((state) => {
+      const lastSync = state.lastSyncAt ? new Date(state.lastSyncAt).toLocaleString() : "Never";
+      const statParts = [];
+      if (state.lastPushed > 0) statParts.push(`\u2191 ${state.lastPushed}`);
+      if (state.lastPulled > 0) statParts.push(`\u2193 ${state.lastPulled}`);
+      if (state.lastErrors > 0) statParts.push(`${state.lastErrors} error(s)`);
+      const statSuffix = statParts.length > 0 ? ` \u2014 ${statParts.join(", ")}` : "";
+      new import_obsidian.Setting(containerEl).setName("Last sync").setDesc(`${lastSync}${statSuffix}`).addButton(
+        (btn) => btn.setButtonText("Sync now").onClick(() => this.plugin.runSync({ manual: true }))
+      );
+      new import_obsidian.Setting(containerEl).setName("Full sync").setDesc("Reset cursor and re-upload everything from scratch").addButton(
+        (btn) => btn.setButtonText("Reset & sync").setWarning().onClick(() => this.plugin.runSync({ fullPush: true, manual: true }))
+      );
+    });
+  }
+  async fetchStatus() {
+    const { apiKey, siteId } = this.plugin.settings;
+    if (!apiKey || !siteId) return null;
+    try {
+      const res = await fetch(`${API_URL}/api/v1/status?siteId=${encodeURIComponent(siteId)}`, {
+        headers: { Authorization: `Bearer ${apiKey}` }
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (e) {
+      return null;
+    }
+  }
+};
+async function sha256(text) {
+  const buf = new TextEncoder().encode(text);
+  const hash = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function sha256Binary(buffer) {
+  const hash = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+function base64ToArrayBuffer(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+function isBinaryExtension(ext) {
+  return ext.toLowerCase() in BINARY_MIME;
+}
+function conflictCopyPath(path, isoTimestamp) {
+  const safe = isoTimestamp.replace(/[:.]/g, "-").replace("Z", "");
+  const dot = path.lastIndexOf(".");
+  if (dot === -1) return `${path}.conflict-${safe}`;
+  return `${path.slice(0, dot)}.conflict-${safe}${path.slice(dot)}`;
+}

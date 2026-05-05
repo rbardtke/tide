@@ -1,0 +1,140 @@
+.sidian-conflict-modal {
+  width: 680px;
+  max-width: 90vw;
+}
+
+.sidian-conflict-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.sidian-conflict-filename {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text-normal);
+}
+
+.sidian-conflict-counter {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  padding: 2px 8px;
+  border-radius: 12px;
+}
+
+.sidian-conflict-legend {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.sidian-legend-mine {
+  color: rgb(96, 165, 250);
+}
+
+.sidian-legend-theirs {
+  color: rgb(192, 132, 252);
+}
+
+.sidian-conflict-diff {
+  margin: 0 0 14px;
+  padding: 0;
+  font-size: 12px;
+  font-family: var(--font-monospace);
+  line-height: 1.6;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  overflow: auto;
+  min-height: 120px;
+  max-height: 420px;
+  resize: vertical;
+  background: var(--background-primary);
+}
+
+.sidian-diff-line {
+  display: flex;
+  white-space: pre;
+  padding: 0 10px;
+  min-width: max-content;
+}
+
+.sidian-diff-line:hover {
+  filter: brightness(1.08);
+}
+
+.sidian-diff-same {
+  color: var(--text-muted);
+}
+
+.sidian-diff-mine {
+  background: rgba(59, 130, 246, 0.12);
+  color: rgb(147, 197, 253);
+}
+
+.sidian-diff-theirs {
+  background: rgba(168, 85, 247, 0.12);
+  color: rgb(216, 180, 254);
+}
+
+.sidian-diff-prefix {
+  user-select: none;
+  margin-right: 8px;
+  opacity: 0.7;
+  min-width: 10px;
+}
+
+.sidian-diff-separator {
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--text-faint);
+  background: var(--background-secondary);
+  border-top: 1px solid var(--background-modifier-border);
+  border-bottom: 1px solid var(--background-modifier-border);
+  text-align: center;
+  font-style: italic;
+}
+
+.sidian-conflict-footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 12px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.sidian-btn-mine,
+.sidian-btn-theirs {
+  padding: 7px 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+  transition: opacity 0.15s;
+}
+
+.sidian-btn-mine {
+  background: rgb(59, 130, 246);
+  color: #fff;
+}
+
+.sidian-btn-mine:hover {
+  opacity: 0.85;
+}
+
+.sidian-btn-theirs {
+  background: rgb(168, 85, 247);
+  color: #fff;
+}
+
+.sidian-btn-theirs:hover {
+  opacity: 0.85;
+}
