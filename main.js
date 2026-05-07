@@ -71,7 +71,7 @@ var NOTICE_COLORS = {
   purple: { border: "rgb(168, 85, 247)", bg: "rgba(168, 85, 247, 0.09)" },
   red: { border: "rgb(239, 68, 68)", bg: "rgba(239, 68, 68, 0.09)" }
 };
-function latchNotice(message, color, duration = 6e3) {
+function sidianNotice(message, color, duration = 6e3) {
   const n = new import_obsidian.Notice(message, duration);
   if (color) {
     const { border, bg } = NOTICE_COLORS[color];
@@ -229,7 +229,7 @@ var SidianPlugin = class extends import_obsidian.Plugin {
       }
       const pushFiles = (await Promise.all(filesToPush.map((f) => this.buildPushFile(f)))).filter((f) => f !== null);
       if (pushFiles.length === 0 && deletionPaths.size === 0 && renamePairs.size === 0 && !isFirstSync) {
-        if (opts.manual) latchNotice("Sidian: nothing to sync", null, 6e3);
+        if (opts.manual) sidianNotice("Sidian: nothing to sync", null, 6e3);
         return;
       }
       const renames = isFirstSync ? [] : Array.from(renamePairs.entries()).map(([from, to]) => ({ from, to }));
@@ -252,12 +252,12 @@ var SidianPlugin = class extends import_obsidian.Plugin {
       });
       if (res.status === 402) {
         const err = await res.json().catch(() => ({}));
-        latchNotice(`Sidian: plan limit reached \u2014 ${(_a = err.error) != null ? _a : "upgrade your plan"}`, "red");
+        sidianNotice(`Sidian: plan limit reached \u2014 ${(_a = err.error) != null ? _a : "upgrade your plan"}`, "red");
         return;
       }
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        latchNotice(`Sidian: sync failed (${res.status}) \u2014 ${(_b = err.error) != null ? _b : "unknown error"}`, "red");
+        sidianNotice(`Sidian: sync failed (${res.status}) \u2014 ${(_b = err.error) != null ? _b : "unknown error"}`, "red");
         console.error("[Sidian] server error", res.status, err);
         pushPaths.forEach((p) => this.pendingPush.add(p));
         deletionPaths.forEach((p) => this.pendingDeletions.add(p));
@@ -276,7 +276,7 @@ var SidianPlugin = class extends import_obsidian.Plugin {
             const cpPath = conflictCopyPath(conflict.path, conflict.serverClientUpdatedAt);
             await this.ensureParentFolder(cpPath);
             await this.app.vault.createBinary(cpPath, base64ToArrayBuffer(localContent));
-            latchNotice(`Sidian: binary conflict on "${conflict.path}" \u2014 your version saved as conflict copy`, "red");
+            sidianNotice(`Sidian: binary conflict on "${conflict.path}" \u2014 your version saved as conflict copy`, "red");
           } else {
             const localContent = await this.app.vault.read(localFile);
             const serverPulled = (_d = data.pull) == null ? void 0 : _d.find((p) => p.path === conflict.path);
@@ -298,7 +298,7 @@ ${serverContent}
       }
       if (conflictFiles.length > 0) {
         const n = conflictFiles.length;
-        const notice = latchNotice(
+        const notice = sidianNotice(
           `Sidian: ${n} conflict${n !== 1 ? "s" : ""} \u2014 click to resolve`,
           "red",
           0
@@ -339,19 +339,19 @@ ${serverContent}
         });
       }
       if (data.errors && data.errors.length > 0) {
-        latchNotice(`Sidian: synced with ${data.errors.length} error(s). Check console.`, "red", 8e3);
+        sidianNotice(`Sidian: synced with ${data.errors.length} error(s). Check console.`, "red", 8e3);
         console.error("[Sidian] sync errors", data.errors);
       } else {
         const pulled = (_n = (_m = data.pull) == null ? void 0 : _m.length) != null ? _n : 0;
         const pushed = (_o = data.processed) != null ? _o : 0;
-        if (pushed > 0) latchNotice(`Sidian: \u2191 ${pushed}`, "green", 8e3);
-        if (pulled > 0) latchNotice(`Sidian: \u2193 ${pulled}`, "purple", 8e3);
+        if (pushed > 0) sidianNotice(`Sidian: \u2191 ${pushed}`, "green", 8e3);
+        if (pulled > 0) sidianNotice(`Sidian: \u2193 ${pulled}`, "purple", 8e3);
         if (pushed === 0 && pulled === 0 && opts.manual) {
-          latchNotice("Sidian: nothing to sync", null, 6e3);
+          sidianNotice("Sidian: nothing to sync", null, 6e3);
         }
       }
     } catch (e) {
-      latchNotice("Sidian: sync failed. Check console.", "red");
+      sidianNotice("Sidian: sync failed. Check console.", "red");
       console.error("[Sidian]", e);
     } finally {
       this.isSyncing = false;
@@ -607,8 +607,8 @@ var ConflictModal = class extends import_obsidian.Modal {
       cls: "sidian-conflict-counter"
     });
     const legend = contentEl.createDiv({ cls: "sidian-conflict-legend" });
-    legend.createEl("span", { text: "\u2212 Your version", cls: "latch-legend-mine" });
-    legend.createEl("span", { text: "+ Server version", cls: "latch-legend-theirs" });
+    legend.createEl("span", { text: "\u2212 Your version", cls: "sidian-legend-mine" });
+    legend.createEl("span", { text: "+ Server version", cls: "sidian-legend-theirs" });
     const diffEl = contentEl.createEl("pre", { cls: "sidian-conflict-diff" });
     if (hunks.length === 0) {
       diffEl.createEl("div", { text: "(no differences detected)", cls: "sidian-diff-separator" });
@@ -671,7 +671,7 @@ var SidianSettingTab = class extends import_obsidian.PluginSettingTab {
     titleWrap.createEl("div", { text: "Private publishing for Obsidian", attr: { style: "font-size:12px;opacity:0.5;margin-top:2px;" } });
     containerEl.createEl("h3", { text: "Account" });
     new import_obsidian.Setting(containerEl).setName("API key").setDesc("Found in your Sidian dashboard under Settings \u2192 API").addText(
-      (text) => text.setPlaceholder("latch_\u2026").setValue(this.plugin.settings.apiKey).onChange(async (v) => {
+      (text) => text.setPlaceholder("sidian_\u2026").setValue(this.plugin.settings.apiKey).onChange(async (v) => {
         this.plugin.settings.apiKey = v.trim();
         await this.plugin.saveSettings();
       })
