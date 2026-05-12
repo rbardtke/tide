@@ -1,7 +1,7 @@
 {
   "id": "sidian",
   "name": "sidian.app",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "minAppVersion": "1.0.0",
   "description": "Publish your Obsidian vault as a private, password-protected website — no Git, no CLI, no Cloudflare account required. Sync your notes to sidian.app and share them with a link.",
   "author": "Rouven Bardtke",
