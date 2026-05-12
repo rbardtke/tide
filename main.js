@@ -506,14 +506,14 @@ ${serverContent}
   async loadSettings() {
     var _a;
     const raw = (_a = await this.loadData()) != null ? _a : {};
-    const { __syncStates, ...settingsRaw } = raw;
+    const { __syncStates: _unused, ...settingsRaw } = raw;
     this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw);
   }
   async saveSettings() {
-    var _a;
+    var _a, _b;
     const raw = (_a = await this.loadData()) != null ? _a : {};
-    const { __syncStates } = raw;
-    await this.saveData({ ...this.settings, __syncStates: __syncStates != null ? __syncStates : {} });
+    const syncStates = (_b = raw.__syncStates) != null ? _b : {};
+    await this.saveData({ ...this.settings, __syncStates: syncStates });
   }
   async getSyncState() {
     var _a;
@@ -540,7 +540,7 @@ function diffLines(a, b) {
   const aLines = a.split("\n").slice(0, 400);
   const bLines = b.split("\n").slice(0, 400);
   const m = aLines.length, n = bLines.length;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  const dp = Array.from({ length: m + 1 }, () => Array.from({ length: n + 1 }, () => 0));
   for (let i2 = m - 1; i2 >= 0; i2--) {
     for (let j2 = n - 1; j2 >= 0; j2--) {
       dp[i2][j2] = aLines[i2] === bLines[j2] ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
@@ -653,9 +653,13 @@ var ConflictModal = class extends import_obsidian.Modal {
     }
     const footer = contentEl.createDiv({ cls: "sidian-conflict-footer" });
     const keepMine = footer.createEl("button", { text: "Keep mine", cls: "sidian-btn-mine" });
-    keepMine.addEventListener("click", () => this.choose("mine"));
+    keepMine.addEventListener("click", () => {
+      void this.choose("mine");
+    });
     const keepTheirs = footer.createEl("button", { text: "Keep theirs", cls: "sidian-btn-theirs" });
-    keepTheirs.addEventListener("click", () => this.choose("theirs"));
+    keepTheirs.addEventListener("click", () => {
+      void this.choose("theirs");
+    });
   }
   async choose(side) {
     const block = this.blocks[this.index];

@@ -576,16 +576,16 @@ export default class SidianPlugin extends Plugin {
   // ---------------------------------------------------------------------------
 
   async loadSettings() {
-    const raw = (await this.loadData()) ?? {};
-    const { __syncStates, ...settingsRaw } = raw as Record<string, unknown>;
-    void __syncStates;
+    const raw = ((await this.loadData()) ?? {}) as Record<string, unknown>;
+    const { __syncStates: _unused, ...settingsRaw } = raw;
+    void _unused;
     this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw) as SidianSettings;
   }
 
   async saveSettings() {
-    const raw = (await this.loadData()) ?? {};
-    const { __syncStates } = raw as Record<string, unknown>;
-    await this.saveData({ ...this.settings, __syncStates: __syncStates ?? {} });
+    const raw = ((await this.loadData()) ?? {}) as Record<string, unknown>;
+    const syncStates: unknown = raw.__syncStates ?? {};
+    await this.saveData({ ...this.settings, __syncStates: syncStates });
   }
 
   async getSyncState(): Promise<SyncState> {
@@ -629,7 +629,7 @@ function diffLines(a: string, b: string): DiffLine[] {
   const aLines = a.split("\n").slice(0, 400);
   const bLines = b.split("\n").slice(0, 400);
   const m = aLines.length, n = bLines.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  const dp: number[][] = Array.from({ length: m + 1 }, () => Array.from({ length: n + 1 }, () => 0));
   for (let i = m - 1; i >= 0; i--) {
     for (let j = n - 1; j >= 0; j--) {
       dp[i][j] = aLines[i] === bLines[j]
@@ -759,10 +759,10 @@ class ConflictModal extends Modal {
     const footer = contentEl.createDiv({ cls: "sidian-conflict-footer" });
 
     const keepMine = footer.createEl("button", { text: "Keep mine", cls: "sidian-btn-mine" });
-    keepMine.addEventListener("click", () => this.choose("mine"));
+    keepMine.addEventListener("click", () => { void this.choose("mine"); });
 
     const keepTheirs = footer.createEl("button", { text: "Keep theirs", cls: "sidian-btn-theirs" });
-    keepTheirs.addEventListener("click", () => this.choose("theirs"));
+    keepTheirs.addEventListener("click", () => { void this.choose("theirs"); });
   }
 
   private async choose(side: "mine" | "theirs") {
