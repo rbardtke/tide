@@ -1,3 +1,47 @@
+.sidian-settings-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+
+.sidian-settings-logo {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+}
+
+.sidian-settings-title {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.sidian-settings-subtitle {
+  font-size: 12px;
+  opacity: 0.5;
+  margin-top: 2px;
+}
+
+.sidian-notice-green {
+  border-left: 3px solid rgb(34, 197, 94);
+  background: rgba(34, 197, 94, 0.09);
+}
+
+.sidian-notice-purple {
+  border-left: 3px solid rgb(168, 85, 247);
+  background: rgba(168, 85, 247, 0.09);
+}
+
+.sidian-notice-red {
+  border-left: 3px solid rgb(239, 68, 68);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.sidian-notice-clickable {
+  cursor: pointer;
+}
+
 .sidian-conflict-modal {
   width: 680px;
   max-width: 90vw;

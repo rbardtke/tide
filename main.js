@@ -66,18 +66,9 @@ var BINARY_MIME = {
   zip: "application/zip"
 };
 var DEBOUNCE_MS = 2e3;
-var NOTICE_COLORS = {
-  green: { border: "rgb(34, 197, 94)", bg: "rgba(34, 197, 94, 0.09)" },
-  purple: { border: "rgb(168, 85, 247)", bg: "rgba(168, 85, 247, 0.09)" },
-  red: { border: "rgb(239, 68, 68)", bg: "rgba(239, 68, 68, 0.09)" }
-};
 function sidianNotice(message, color, duration = 6e3) {
   const n = new import_obsidian.Notice(message, duration);
-  if (color) {
-    const { border, bg } = NOTICE_COLORS[color];
-    n.noticeEl.style.borderLeft = `3px solid ${border}`;
-    n.noticeEl.style.background = bg;
-  }
+  if (color) n.noticeEl.addClass(`sidian-notice-${color}`);
   return n;
 }
 var SidianPlugin = class extends import_obsidian.Plugin {
@@ -303,7 +294,7 @@ ${serverContent}
           "red",
           0
         );
-        notice.noticeEl.style.cursor = "pointer";
+        notice.noticeEl.addClass("sidian-notice-clickable");
         notice.noticeEl.addEventListener("click", () => {
           notice.hide();
           new ConflictModal(this.app, this, conflictFiles[0]).open();
@@ -443,7 +434,7 @@ ${serverContent}
       }
     } else {
       if (existing instanceof import_obsidian.TFile) {
-        await this.app.vault.modify(existing, pulled.content);
+        await this.app.vault.process(existing, () => pulled.content);
       } else {
         await this.app.vault.create(pulled.path, pulled.content);
       }
@@ -662,14 +653,20 @@ var SidianSettingTab = class extends import_obsidian.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     const header = containerEl.createDiv({ cls: "sidian-settings-header" });
-    header.style.cssText = "display:flex;align-items:center;gap:10px;margin-bottom:24px;";
-    const logoWrap = header.createDiv();
-    logoWrap.style.cssText = "flex-shrink:0;width:32px;height:32px;";
-    logoWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">${SIDIAN_ICON_INNER}</svg>`;
+    const logoWrap = header.createDiv({ cls: "sidian-settings-logo" });
+    const svg = logoWrap.createSvg("svg", { attr: { xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 32 32", width: "32", height: "32" } });
+    svg.createSvg("rect", { attr: { width: "32", height: "32", rx: "7", fill: "#09090b" } });
+    svg.createSvg("polygon", { attr: { points: "11,6 21,6 25,13 7,13", fill: "#a78bfa" } });
+    svg.createSvg("polygon", { attr: { points: "7,13 11,6 16,13", fill: "#8b5cf6" } });
+    svg.createSvg("polygon", { attr: { points: "21,6 25,13 16,13", fill: "#c4b5fd", opacity: "0.8" } });
+    svg.createSvg("polygon", { attr: { points: "7,13 16,13 16,28", fill: "#6d28d9" } });
+    svg.createSvg("polygon", { attr: { points: "16,13 25,13 16,28", fill: "#7c3aed" } });
+    svg.createSvg("line", { attr: { x1: "7", y1: "13", x2: "25", y2: "13", stroke: "#09090b", "stroke-width": "0.8" } });
+    svg.createSvg("line", { attr: { x1: "16", y1: "13", x2: "16", y2: "28", stroke: "#09090b", "stroke-width": "0.5", opacity: "0.4" } });
     const titleWrap = header.createDiv();
-    titleWrap.createEl("div", { text: "Sidian", attr: { style: "font-size:18px;font-weight:600;line-height:1.2;" } });
-    titleWrap.createEl("div", { text: "Private publishing for Obsidian", attr: { style: "font-size:12px;opacity:0.5;margin-top:2px;" } });
-    containerEl.createEl("h3", { text: "Account" });
+    titleWrap.createDiv({ text: "Sidian", cls: "sidian-settings-title" });
+    titleWrap.createDiv({ text: "Private publishing for Obsidian", cls: "sidian-settings-subtitle" });
+    new import_obsidian.Setting(containerEl).setName("Account").setHeading();
     new import_obsidian.Setting(containerEl).setName("API key").setDesc("Found in your Sidian dashboard under Settings \u2192 API").addText(
       (text) => text.setPlaceholder("sidian_\u2026").setValue(this.plugin.settings.apiKey).onChange(async (v) => {
         this.plugin.settings.apiKey = v.trim();
@@ -703,14 +700,14 @@ var SidianSettingTab = class extends import_obsidian.PluginSettingTab {
         else statusSetting.setDesc("\u2717 Invalid credentials");
       });
     }
-    containerEl.createEl("h3", { text: "This device" });
+    new import_obsidian.Setting(containerEl).setName("This device").setHeading();
     new import_obsidian.Setting(containerEl).setName("Device name").setDesc("Shown in your Sidian dashboard").addText(
       (text) => text.setPlaceholder(`Obsidian (${navigator.platform})`).setValue(this.plugin.settings.deviceLabel).onChange(async (v) => {
         this.plugin.settings.deviceLabel = v;
         await this.plugin.saveSettings();
       })
     );
-    containerEl.createEl("h3", { text: "Sync" });
+    new import_obsidian.Setting(containerEl).setName("Sync").setHeading();
     new import_obsidian.Setting(containerEl).setName("Auto-sync").setDesc("Sync automatically when files change and on a timer").addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.autoSync).onChange(async (v) => {
         this.plugin.settings.autoSync = v;
@@ -726,7 +723,7 @@ var SidianSettingTab = class extends import_obsidian.PluginSettingTab {
         }
       })
     );
-    containerEl.createEl("h3", { text: "Selective sync" });
+    new import_obsidian.Setting(containerEl).setName("Selective sync").setHeading();
     new import_obsidian.Setting(containerEl).setName("Include folders").setDesc("Only sync these folders (comma-separated). Leave empty to sync everything.").addText(
       (text) => text.setPlaceholder("Work, Projects/Active").setValue(this.plugin.settings.includeFolders).onChange(async (v) => {
         this.plugin.settings.includeFolders = v;
@@ -739,7 +736,7 @@ var SidianSettingTab = class extends import_obsidian.PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
-    containerEl.createEl("h3", { text: "Status" });
+    new import_obsidian.Setting(containerEl).setName("Status").setHeading();
     this.plugin.getSyncState().then((state) => {
       const lastSync = state.lastSyncAt ? new Date(state.lastSyncAt).toLocaleString() : "Never";
       const statParts = [];

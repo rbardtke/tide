@@ -45,7 +45,14 @@ Sync your Obsidian vault to [sidian.app](https://sidian.app) and publish it as a
 ## Requirements
 
 - Obsidian 1.0.0 or later
-- A [sidian.app](https://sidian.app) account (free tier available)
+- A [sidian.app](https://sidian.app) account (free tier available; paid plans for additional features)
+
+## Privacy & data
+
+- This plugin connects to **sidian.app** (a third-party service) to sync and publish your vault.
+- Your vault files are transmitted to and stored on sidian.app servers.
+- No data is collected or transmitted beyond what is necessary to provide the sync and publishing service.
+- See the [sidian.app privacy policy](https://sidian.app) for details.
 
 ## License
 

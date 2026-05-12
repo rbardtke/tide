@@ -88,23 +88,14 @@ const BINARY_MIME: Record<string, string> = {
 
 const DEBOUNCE_MS = 2000;
 
-const NOTICE_COLORS = {
-  green:  { border: "rgb(34, 197, 94)",   bg: "rgba(34, 197, 94, 0.09)"  },
-  purple: { border: "rgb(168, 85, 247)",  bg: "rgba(168, 85, 247, 0.09)" },
-  red:    { border: "rgb(239, 68, 68)",   bg: "rgba(239, 68, 68, 0.09)"  },
-} as const;
 
-function latchNotice(
+function sidianNotice(
   message: string,
-  color: keyof typeof NOTICE_COLORS | null,
+  color: "green" | "purple" | "red" | null,
   duration = 6000,
 ): Notice {
   const n = new Notice(message, duration);
-  if (color) {
-    const { border, bg } = NOTICE_COLORS[color];
-    n.noticeEl.style.borderLeft = `3px solid ${border}`;
-    n.noticeEl.style.background = bg;
-  }
+  if (color) n.noticeEl.addClass(`sidian-notice-${color}`);
   return n;
 }
 
@@ -115,7 +106,7 @@ function latchNotice(
 export default class SidianPlugin extends Plugin {
   settings: SidianSettings = DEFAULT_SETTINGS;
 
-  private pendingPush = new Set<string>();
+  pendingPush = new Set<string>();
   private pendingDeletions = new Set<string>();
   private pendingRenames = new Map<string, string>(); // from → to
   private debounceTimers = new Map<string, number>();
@@ -299,7 +290,7 @@ export default class SidianPlugin extends Plugin {
       ).filter((f): f is SyncFile => f !== null);
 
       if (pushFiles.length === 0 && deletionPaths.size === 0 && renamePairs.size === 0 && !isFirstSync) {
-        if (opts.manual) latchNotice("Sidian: nothing to sync", null, 6000);
+        if (opts.manual) sidianNotice("Sidian: nothing to sync", null, 6000);
         return;
       }
 
@@ -328,13 +319,13 @@ export default class SidianPlugin extends Plugin {
 
       if (res.status === 402) {
         const err = await res.json().catch(() => ({}));
-        latchNotice(`Sidian: plan limit reached — ${(err as Record<string, string>).error ?? "upgrade your plan"}`, "red");
+        sidianNotice(`Sidian: plan limit reached — ${(err as Record<string, string>).error ?? "upgrade your plan"}`, "red");
         return;
       }
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        latchNotice(`Sidian: sync failed (${res.status}) — ${(err as Record<string, string>).error ?? "unknown error"}`, "red");
+        sidianNotice(`Sidian: sync failed (${res.status}) — ${(err as Record<string, string>).error ?? "unknown error"}`, "red");
         console.error("[Sidian] server error", res.status, err);
         // Re-queue failed items for next cycle
         pushPaths.forEach((p) => this.pendingPush.add(p));
@@ -358,7 +349,7 @@ export default class SidianPlugin extends Plugin {
             const cpPath = conflictCopyPath(conflict.path, conflict.serverClientUpdatedAt);
             await this.ensureParentFolder(cpPath);
             await this.app.vault.createBinary(cpPath, base64ToArrayBuffer(localContent));
-            latchNotice(`Sidian: binary conflict on "${conflict.path}" — your version saved as conflict copy`, "red");
+            sidianNotice(`Sidian: binary conflict on "${conflict.path}" — your version saved as conflict copy`, "red");
           } else {
             const localContent = await this.app.vault.read(localFile);
             const serverPulled = data.pull?.find((p) => p.path === conflict.path);
@@ -377,12 +368,12 @@ export default class SidianPlugin extends Plugin {
 
       if (conflictFiles.length > 0) {
         const n = conflictFiles.length;
-        const notice = latchNotice(
+        const notice = sidianNotice(
           `Sidian: ${n} conflict${n !== 1 ? "s" : ""} — click to resolve`,
           "red",
           0,
         );
-        notice.noticeEl.style.cursor = "pointer";
+        notice.noticeEl.addClass("sidian-notice-clickable");
         notice.noticeEl.addEventListener("click", () => {
           notice.hide();
           new ConflictModal(this.app, this, conflictFiles[0]).open();
@@ -425,19 +416,19 @@ export default class SidianPlugin extends Plugin {
       }
 
       if (data.errors && data.errors.length > 0) {
-        latchNotice(`Sidian: synced with ${data.errors.length} error(s). Check console.`, "red", 8000);
+        sidianNotice(`Sidian: synced with ${data.errors.length} error(s). Check console.`, "red", 8000);
         console.error("[Sidian] sync errors", data.errors);
       } else {
         const pulled = data.pull?.length ?? 0;
         const pushed = data.processed ?? 0;
-        if (pushed > 0) latchNotice(`Sidian: ↑ ${pushed}`, "green", 8000);
-        if (pulled > 0) latchNotice(`Sidian: ↓ ${pulled}`, "purple", 8000);
+        if (pushed > 0) sidianNotice(`Sidian: ↑ ${pushed}`, "green", 8000);
+        if (pulled > 0) sidianNotice(`Sidian: ↓ ${pulled}`, "purple", 8000);
         if (pushed === 0 && pulled === 0 && opts.manual) {
-          latchNotice("Sidian: nothing to sync", null, 6000);
+          sidianNotice("Sidian: nothing to sync", null, 6000);
         }
       }
     } catch (e) {
-      latchNotice("Sidian: sync failed. Check console.", "red");
+      sidianNotice("Sidian: sync failed. Check console.", "red");
       console.error("[Sidian]", e);
     } finally {
       this.isSyncing = false;
@@ -524,7 +515,7 @@ export default class SidianPlugin extends Plugin {
       }
     } else {
       if (existing instanceof TFile) {
-        await this.app.vault.modify(existing, pulled.content);
+        await this.app.vault.process(existing, () => pulled.content);
       } else {
         await this.app.vault.create(pulled.path, pulled.content);
       }
@@ -730,8 +721,8 @@ class ConflictModal extends Modal {
 
     // Legend
     const legend = contentEl.createDiv({ cls: "sidian-conflict-legend" });
-    legend.createEl("span", { text: "− Your version", cls: "latch-legend-mine" });
-    legend.createEl("span", { text: "+ Server version", cls: "latch-legend-theirs" });
+    legend.createEl("span", { text: "− Your version", cls: "sidian-legend-mine" });
+    legend.createEl("span", { text: "+ Server version", cls: "sidian-legend-theirs" });
 
     // Unified diff view
     const diffEl = contentEl.createEl("pre", { cls: "sidian-conflict-diff" });
@@ -803,23 +794,29 @@ class SidianSettingTab extends PluginSettingTab {
 
     // Branded header
     const header = containerEl.createDiv({ cls: "sidian-settings-header" });
-    header.style.cssText = "display:flex;align-items:center;gap:10px;margin-bottom:24px;";
-    const logoWrap = header.createDiv();
-    logoWrap.style.cssText = "flex-shrink:0;width:32px;height:32px;";
-    logoWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">${SIDIAN_ICON_INNER}</svg>`;
+    const logoWrap = header.createDiv({ cls: "sidian-settings-logo" });
+    const svg = logoWrap.createSvg("svg", { attr: { xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 32 32", width: "32", height: "32" } });
+    svg.createSvg("rect", { attr: { width: "32", height: "32", rx: "7", fill: "#09090b" } });
+    svg.createSvg("polygon", { attr: { points: "11,6 21,6 25,13 7,13", fill: "#a78bfa" } });
+    svg.createSvg("polygon", { attr: { points: "7,13 11,6 16,13", fill: "#8b5cf6" } });
+    svg.createSvg("polygon", { attr: { points: "21,6 25,13 16,13", fill: "#c4b5fd", opacity: "0.8" } });
+    svg.createSvg("polygon", { attr: { points: "7,13 16,13 16,28", fill: "#6d28d9" } });
+    svg.createSvg("polygon", { attr: { points: "16,13 25,13 16,28", fill: "#7c3aed" } });
+    svg.createSvg("line", { attr: { x1: "7", y1: "13", x2: "25", y2: "13", stroke: "#09090b", "stroke-width": "0.8" } });
+    svg.createSvg("line", { attr: { x1: "16", y1: "13", x2: "16", y2: "28", stroke: "#09090b", "stroke-width": "0.5", opacity: "0.4" } });
     const titleWrap = header.createDiv();
-    titleWrap.createEl("div", { text: "Sidian", attr: { style: "font-size:18px;font-weight:600;line-height:1.2;" } });
-    titleWrap.createEl("div", { text: "Private publishing for Obsidian", attr: { style: "font-size:12px;opacity:0.5;margin-top:2px;" } });
+    titleWrap.createDiv({ text: "Sidian", cls: "sidian-settings-title" });
+    titleWrap.createDiv({ text: "Private publishing for Obsidian", cls: "sidian-settings-subtitle" });
 
     // ── Account ──────────────────────────────────────────────────────────────
-    containerEl.createEl("h3", { text: "Account" });
+    new Setting(containerEl).setName("Account").setHeading();
 
     new Setting(containerEl)
       .setName("API key")
       .setDesc("Found in your Sidian dashboard under Settings → API")
       .addText((text) =>
         text
-          .setPlaceholder("latch_…")
+          .setPlaceholder("sidian_…")
           .setValue(this.plugin.settings.apiKey)
           .onChange(async (v) => { this.plugin.settings.apiKey = v.trim(); await this.plugin.saveSettings(); })
       );
@@ -863,7 +860,7 @@ class SidianSettingTab extends PluginSettingTab {
     }
 
     // ── Device ───────────────────────────────────────────────────────────────
-    containerEl.createEl("h3", { text: "This device" });
+    new Setting(containerEl).setName("This device").setHeading();
 
     new Setting(containerEl)
       .setName("Device name")
@@ -876,7 +873,7 @@ class SidianSettingTab extends PluginSettingTab {
       );
 
     // ── Sync behaviour ───────────────────────────────────────────────────────
-    containerEl.createEl("h3", { text: "Sync" });
+    new Setting(containerEl).setName("Sync").setHeading();
 
     new Setting(containerEl)
       .setName("Auto-sync")
@@ -904,7 +901,7 @@ class SidianSettingTab extends PluginSettingTab {
       );
 
     // ── Selective sync ───────────────────────────────────────────────────────
-    containerEl.createEl("h3", { text: "Selective sync" });
+    new Setting(containerEl).setName("Selective sync").setHeading();
 
     new Setting(containerEl)
       .setName("Include folders")
@@ -927,7 +924,7 @@ class SidianSettingTab extends PluginSettingTab {
       );
 
     // ── Status & actions ─────────────────────────────────────────────────────
-    containerEl.createEl("h3", { text: "Status" });
+    new Setting(containerEl).setName("Status").setHeading();
 
     this.plugin.getSyncState().then((state) => {
       const lastSync = state.lastSyncAt
