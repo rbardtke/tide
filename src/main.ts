@@ -1,4 +1,4 @@
-import { App, Menu, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TAbstractFile, addIcon } from "obsidian";
+import { App, Menu, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, TAbstractFile, addIcon, requestUrl } from "obsidian";
 import type { SyncRequest, SyncFile, SyncResponse, PullFile, RenameRecord } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -88,6 +88,11 @@ const BINARY_MIME: Record<string, string> = {
 
 const DEBOUNCE_MS = 2000;
 
+function getPlatformName(): string {
+  return Platform.isMobile
+    ? Platform.isIosApp ? "iOS" : "Android"
+    : Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : "Desktop";
+}
 
 function sidianNotice(
   message: string,
@@ -95,7 +100,7 @@ function sidianNotice(
   duration = 6000,
 ): Notice {
   const n = new Notice(message, duration);
-  if (color) n.noticeEl.addClass(`sidian-notice-${color}`);
+  if (color) n.messageEl.addClass(`sidian-notice-${color}`);
   return n;
 }
 
@@ -120,7 +125,7 @@ export default class SidianPlugin extends Plugin {
     // Generate device ID on first install
     if (!this.settings.deviceId) {
       this.settings.deviceId = crypto.randomUUID();
-      this.settings.deviceLabel = `Obsidian (${navigator.platform})`;
+      this.settings.deviceLabel = `Obsidian (${getPlatformName()})`;
       await this.saveSettings();
     }
 
@@ -131,13 +136,13 @@ export default class SidianPlugin extends Plugin {
         item
           .setTitle("Sync active note")
           .setIcon("file")
-          .onClick(() => this.syncActiveFile())
+          .onClick(() => { void this.syncActiveFile(); })
       );
       menu.addItem((item) =>
         item
           .setTitle("Sync all notes")
           .setIcon("files")
-          .onClick(() => this.runSync({ manual: true }))
+          .onClick(() => { void this.runSync({ manual: true }); })
       );
       menu.showAtMouseEvent(evt);
     });
@@ -145,65 +150,65 @@ export default class SidianPlugin extends Plugin {
     this.addCommand({
       id: "sync-vault",
       name: "Sync vault",
-      callback: () => this.runSync({ manual: true }),
+      callback: () => { void this.runSync({ manual: true }); },
     });
 
     this.addCommand({
       id: "sync-full",
       name: "Full sync (reset cursor)",
-      callback: () => this.runSync({ fullPush: true, manual: true }),
+      callback: () => { void this.runSync({ fullPush: true, manual: true }); },
     });
 
     this.addCommand({
       id: "sync-active-file",
       name: "Sync active file",
-      callback: () => this.syncActiveFile(),
+      callback: () => { void this.syncActiveFile(); },
     });
 
     this.addCommand({
       id: "resolve-conflicts",
       name: "Resolve conflicts in current file",
-      callback: () => this.resolveConflictsInActiveFile(),
+      callback: () => { void this.resolveConflictsInActiveFile(); },
     });
 
     this.addCommand({
       id: "find-conflicts",
       name: "Find all files with conflicts",
-      callback: () => this.findAndResolveConflicts(),
+      callback: () => { void this.findAndResolveConflicts(); },
     });
 
     this.addSettingTab(new SidianSettingTab(this.app, this));
 
     // Vault event listeners
     this.registerEvent(
-      this.app.vault.on("modify", (file) => this.onFileChange(file))
+      this.app.vault.on("modify", (file) => { void this.onFileChange(file); })
     );
     this.registerEvent(
-      this.app.vault.on("create", (file) => this.onFileChange(file))
+      this.app.vault.on("create", (file) => { void this.onFileChange(file); })
     );
     this.registerEvent(
-      this.app.vault.on("delete", (file) => this.onFileDelete(file))
+      this.app.vault.on("delete", (file) => { void this.onFileDelete(file); })
     );
     this.registerEvent(
-      this.app.vault.on("rename", (file, oldPath) => this.onFileRename(file, oldPath))
+      this.app.vault.on("rename", (file, oldPath) => { void this.onFileRename(file, oldPath); })
     );
 
     // Background sync interval
     if (this.settings.autoSync) {
       this.registerInterval(
-        window.setInterval(() => this.runSync(), this.settings.syncIntervalMinutes * 60 * 1000)
+        window.setInterval(() => { void this.runSync(); }, this.settings.syncIntervalMinutes * 60 * 1000)
       );
     }
 
     // Startup sync
-    this.runSync();
+    void this.runSync();
   }
 
   // ---------------------------------------------------------------------------
   // Vault events
   // ---------------------------------------------------------------------------
 
-  private onFileChange(file: TAbstractFile) {
+  private async onFileChange(file: TAbstractFile) {
     if (!(file instanceof TFile)) return;
     if (this.suppressedPaths.has(file.path)) return;
     if (!this.shouldSync(file.path)) return;
@@ -215,21 +220,21 @@ export default class SidianPlugin extends Plugin {
     const timer: number = window.setTimeout(() => {
       this.debounceTimers.delete(file.path);
       this.pendingPush.add(file.path);
-      if (!this.isSyncing) this.runSync();
+      if (!this.isSyncing) void this.runSync();
     }, DEBOUNCE_MS);
 
     this.debounceTimers.set(file.path, timer);
   }
 
-  private onFileDelete(file: TAbstractFile) {
+  private async onFileDelete(file: TAbstractFile) {
     if (!(file instanceof TFile)) return;
     if (!this.shouldSync(file.path)) return;
     this.pendingPush.delete(file.path);
     this.pendingDeletions.add(file.path);
-    if (!this.isSyncing) this.runSync();
+    if (!this.isSyncing) void this.runSync();
   }
 
-  private onFileRename(file: TAbstractFile, oldPath: string) {
+  private async onFileRename(file: TAbstractFile, oldPath: string) {
     if (!(file instanceof TFile)) return;
     const newPath = file.path;
     const fromSynced = this.shouldSync(oldPath);
@@ -250,7 +255,7 @@ export default class SidianPlugin extends Plugin {
     } else if (toSynced) {
       this.pendingPush.add(newPath);
     }
-    if (!this.isSyncing) this.runSync();
+    if (!this.isSyncing) void this.runSync();
   }
 
   // ---------------------------------------------------------------------------
@@ -304,28 +309,31 @@ export default class SidianPlugin extends Plugin {
         deletedPaths: Array.from(deletionPaths),
         renames,
         deviceId: this.settings.deviceId,
-        deviceLabel: this.settings.deviceLabel || `Obsidian (${navigator.platform})`,
+        deviceLabel: this.settings.deviceLabel || `Obsidian (${getPlatformName()})`,
         cursor: isFirstSync ? null : state.cursor,
       };
 
-      const res = await fetch(`${API_URL}/api/v1/sync`, {
+      const res = await requestUrl({
+        url: `${API_URL}/api/v1/sync`,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${this.settings.apiKey}`,
         },
         body: JSON.stringify(body),
+        throw: false,
       });
 
       if (res.status === 402) {
-        const err = await res.json().catch(() => ({}));
-        sidianNotice(`Sidian: plan limit reached — ${(err as Record<string, string>).error ?? "upgrade your plan"}`, "red");
+        const err = res.json as Record<string, string> ?? {};
+        sidianNotice(`Sidian: plan limit reached — ${err.error ?? "upgrade your plan"}`, "red");
         return;
       }
 
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        sidianNotice(`Sidian: sync failed (${res.status}) — ${(err as Record<string, string>).error ?? "unknown error"}`, "red");
+      const isOk = res.status >= 200 && res.status < 300;
+      if (!isOk) {
+        const err = res.json as Record<string, string> ?? {};
+        sidianNotice(`Sidian: sync failed (${res.status}) — ${err.error ?? "unknown error"}`, "red");
         console.error("[Sidian] server error", res.status, err);
         // Re-queue failed items for next cycle
         pushPaths.forEach((p) => this.pendingPush.add(p));
@@ -334,7 +342,7 @@ export default class SidianPlugin extends Plugin {
         return;
       }
 
-      const data: SyncResponse = await res.json();
+      const data: SyncResponse = res.json as SyncResponse;
 
       // Handle conflicts — write Git-style conflict markers into the file in-place
       // Binary conflicts fall back to a conflict copy (can't embed markers in binary)
@@ -373,8 +381,8 @@ export default class SidianPlugin extends Plugin {
           "red",
           0,
         );
-        notice.noticeEl.addClass("sidian-notice-clickable");
-        notice.noticeEl.addEventListener("click", () => {
+        notice.messageEl.addClass("sidian-notice-clickable");
+        notice.messageEl.addEventListener("click", () => {
           notice.hide();
           new ConflictModal(this.app, this, conflictFiles[0]).open();
         });
@@ -397,7 +405,7 @@ export default class SidianPlugin extends Plugin {
         const localFile = this.app.vault.getAbstractFileByPath(deletedPath);
         if (localFile instanceof TFile) {
           try {
-            await this.app.vault.delete(localFile);
+            await this.app.fileManager.trashFile(localFile);
           } catch (e) {
             console.error("[Sidian] failed to delete", deletedPath, e);
           }
@@ -768,7 +776,7 @@ class ConflictModal extends Modal {
       this.plugin.pendingPush.add(this.file.path);
       this.close();
       new Notice(`Sidian: all conflicts resolved in "${this.file.basename}" — syncing…`);
-      this.plugin.runSync();
+      void this.plugin.runSync();
     } else {
       if (this.index >= this.blocks.length) this.index = this.blocks.length - 1;
       this.render();
@@ -853,7 +861,7 @@ class SidianSettingTab extends PluginSettingTab {
 
     // Auto-fetch status if credentials look set
     if (this.plugin.settings.apiKey && this.plugin.settings.siteId) {
-      this.fetchStatus().then((info) => {
+      void this.fetchStatus().then((info) => {
         if (info) statusSetting.setDesc(`✓ ${info.site.name} · ${info.user.plan} plan`);
         else statusSetting.setDesc("✗ Invalid credentials");
       });
@@ -867,7 +875,7 @@ class SidianSettingTab extends PluginSettingTab {
       .setDesc("Shown in your Sidian dashboard")
       .addText((text) =>
         text
-          .setPlaceholder(`Obsidian (${navigator.platform})`)
+          .setPlaceholder(`Obsidian (${getPlatformName()})`)
           .setValue(this.plugin.settings.deviceLabel)
           .onChange(async (v) => { this.plugin.settings.deviceLabel = v; await this.plugin.saveSettings(); })
       );
@@ -926,7 +934,7 @@ class SidianSettingTab extends PluginSettingTab {
     // ── Status & actions ─────────────────────────────────────────────────────
     new Setting(containerEl).setName("Status").setHeading();
 
-    this.plugin.getSyncState().then((state) => {
+    void this.plugin.getSyncState().then((state) => {
       const lastSync = state.lastSyncAt
         ? new Date(state.lastSyncAt).toLocaleString()
         : "Never";
@@ -941,14 +949,14 @@ class SidianSettingTab extends PluginSettingTab {
         .setName("Last sync")
         .setDesc(`${lastSync}${statSuffix}`)
         .addButton((btn) =>
-          btn.setButtonText("Sync now").onClick(() => this.plugin.runSync({ manual: true }))
+          btn.setButtonText("Sync now").onClick(() => { void this.plugin.runSync({ manual: true }); })
         );
 
       new Setting(containerEl)
         .setName("Full sync")
         .setDesc("Reset cursor and re-upload everything from scratch")
         .addButton((btn) =>
-          btn.setButtonText("Reset & sync").setWarning().onClick(() => this.plugin.runSync({ fullPush: true, manual: true }))
+          btn.setButtonText("Reset & sync").setWarning().onClick(() => { void this.plugin.runSync({ fullPush: true, manual: true }); })
         );
     });
   }
@@ -957,11 +965,14 @@ class SidianSettingTab extends PluginSettingTab {
     const { apiKey, siteId } = this.plugin.settings;
     if (!apiKey || !siteId) return null;
     try {
-      const res = await fetch(`${API_URL}/api/v1/status?siteId=${encodeURIComponent(siteId)}`, {
+      const res = await requestUrl({
+        url: `${API_URL}/api/v1/status?siteId=${encodeURIComponent(siteId)}`,
+        method: "GET",
         headers: { Authorization: `Bearer ${apiKey}` },
+        throw: false,
       });
-      if (!res.ok) return null;
-      return await res.json() as StatusInfo;
+      if (res.status < 200 || res.status >= 300) return null;
+      return res.json as StatusInfo;
     } catch {
       return null;
     }
