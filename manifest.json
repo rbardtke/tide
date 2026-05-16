@@ -3,7 +3,7 @@
   "name": "Tide",
   "version": "0.2.0",
   "minAppVersion": "1.8.7",
-  "description": "Publish your Obsidian vault to sidian.app as a private, password-protected website. Write in Obsidian, publish with Tide.",
+  "description": "Publish your vault to sidian.app as a private, password-protected website — no Git, no CLI, no setup required.",
   "author": "Rouven Bardtke",
   "authorUrl": "https://sidian.app",
   "isDesktopOnly": false
