@@ -1,11 +1,11 @@
-import { App, Menu, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, TAbstractFile, addIcon, requestUrl } from "obsidian";
+import { App, Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, TFile, TAbstractFile, addIcon, requestUrl } from "obsidian";
 import type { SyncRequest, SyncFile, SyncResponse, PullFile, RenameRecord } from "./types";
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-interface SidianSettings {
+interface TideSettings {
   apiKey: string;
   siteId: string;
   deviceId: string;
@@ -41,7 +41,7 @@ interface ConflictBlock {
 
 const API_URL = "https://sidian.app";
 
-const SIDIAN_ICON_INNER = `
+const TIDE_ICON_INNER = `
   <rect width="32" height="32" rx="7" fill="#09090b"/>
   <polygon points="11,6 21,6 25,13 7,13" fill="#a78bfa"/>
   <polygon points="7,13 11,6 16,13" fill="#8b5cf6"/>
@@ -53,9 +53,9 @@ const SIDIAN_ICON_INNER = `
 `;
 
 // addIcon uses viewBox="0 0 100 100"; scale our 32×32 art to fill it
-const SIDIAN_ICON = `<g transform="scale(3.125)">${SIDIAN_ICON_INNER}</g>`;
+const TIDE_ICON = `<g transform="scale(3.125)">${TIDE_ICON_INNER}</g>`;
 
-const DEFAULT_SETTINGS: SidianSettings = {
+const DEFAULT_SETTINGS: TideSettings = {
   apiKey: "",
   siteId: "",
   deviceId: "",
@@ -94,13 +94,13 @@ function getPlatformName(): string {
     : Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : "Desktop";
 }
 
-function sidianNotice(
+function tideNotice(
   message: string,
   color: "green" | "purple" | "red" | null,
   duration = 6000,
 ): Notice {
   const n = new Notice(message, duration);
-  if (color) n.messageEl.addClass(`sidian-notice-${color}`);
+  if (color) n.messageEl.addClass(`tide-notice-${color}`);
   return n;
 }
 
@@ -108,8 +108,8 @@ function sidianNotice(
 // Plugin
 // ---------------------------------------------------------------------------
 
-export default class SidianPlugin extends Plugin {
-  settings: SidianSettings = DEFAULT_SETTINGS;
+export default class TidePlugin extends Plugin {
+  settings: TideSettings = DEFAULT_SETTINGS;
 
   pendingPush = new Set<string>();
   private pendingDeletions = new Set<string>();
@@ -117,9 +117,10 @@ export default class SidianPlugin extends Plugin {
   private debounceTimers = new Map<string, number>();
   private suppressedPaths = new Set<string>(); // paths we just wrote — ignore their modify events
   private isSyncing = false;
+  private statusBarEl: HTMLElement | null = null;
 
   async onload() {
-    addIcon("sidian", SIDIAN_ICON);
+    addIcon("tide", TIDE_ICON);
     await this.loadSettings();
 
     // Generate device ID on first install
@@ -129,22 +130,24 @@ export default class SidianPlugin extends Plugin {
       await this.saveSettings();
     }
 
+    // Status bar — shows pending count; click to open publish modal
+    this.statusBarEl = this.addStatusBarItem();
+    this.statusBarEl.addClass("tide-status-bar");
+    this.statusBarEl.addEventListener("click", () => {
+      new PublishModal(this.app, this).open();
+    });
+    this.updateStatusBar();
+
+    // Ribbon — opens publish modal
+    this.addRibbonIcon("tide", "Publish with Tide", () => {
+      new PublishModal(this.app, this).open();
+    });
+
     // Commands
-    this.addRibbonIcon("sidian", "Sync with Sidian", (evt: MouseEvent) => {
-      const menu = new Menu();
-      menu.addItem((item) =>
-        item
-          .setTitle("Sync active note")
-          .setIcon("file")
-          .onClick(() => { void this.syncActiveFile(); })
-      );
-      menu.addItem((item) =>
-        item
-          .setTitle("Sync all notes")
-          .setIcon("files")
-          .onClick(() => { void this.runSync({ manual: true }); })
-      );
-      menu.showAtMouseEvent(evt);
+    this.addCommand({
+      id: "open-publish-modal",
+      name: "Publish changes…",
+      callback: () => { new PublishModal(this.app, this).open(); },
     });
 
     this.addCommand({
@@ -177,9 +180,9 @@ export default class SidianPlugin extends Plugin {
       callback: () => { void this.findAndResolveConflicts(); },
     });
 
-    this.addSettingTab(new SidianSettingTab(this.app, this));
+    this.addSettingTab(new TideSettingTab(this.app, this));
 
-    // Vault event listeners
+    // Vault event listeners — track changes, don't auto-push
     this.registerEvent(
       this.app.vault.on("modify", (file) => { void this.onFileChange(file); })
     );
@@ -193,19 +196,35 @@ export default class SidianPlugin extends Plugin {
       this.app.vault.on("rename", (file, oldPath) => { void this.onFileRename(file, oldPath); })
     );
 
-    // Background sync interval
+    // Background sync interval (push pending + pull from other devices)
     if (this.settings.autoSync) {
       this.registerInterval(
         window.setInterval(() => { void this.runSync(); }, this.settings.syncIntervalMinutes * 60 * 1000)
       );
     }
 
-    // Startup sync
+    // Startup sync (pull-only if nothing pending)
     void this.runSync();
   }
 
   // ---------------------------------------------------------------------------
-  // Vault events
+  // Status bar
+  // ---------------------------------------------------------------------------
+
+  updateStatusBar() {
+    if (!this.statusBarEl) return;
+    const n = this.pendingPush.size;
+    if (n === 0) {
+      this.statusBarEl.setText("✓");
+      this.statusBarEl.setAttribute("aria-label", "Tide: up to date — click to publish");
+    } else {
+      this.statusBarEl.setText(`↑ ${n}`);
+      this.statusBarEl.setAttribute("aria-label", `Tide: ${n} file${n !== 1 ? "s" : ""} pending — click to publish`);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Vault events — track changes without auto-pushing
   // ---------------------------------------------------------------------------
 
   private async onFileChange(file: TAbstractFile) {
@@ -213,14 +232,13 @@ export default class SidianPlugin extends Plugin {
     if (this.suppressedPaths.has(file.path)) return;
     if (!this.shouldSync(file.path)) return;
 
-    // Debounce — wait for user to stop typing
     const existing = this.debounceTimers.get(file.path);
     if (existing) window.clearTimeout(existing);
 
     const timer: number = window.setTimeout(() => {
       this.debounceTimers.delete(file.path);
       this.pendingPush.add(file.path);
-      if (!this.isSyncing) void this.runSync();
+      this.updateStatusBar();
     }, DEBOUNCE_MS);
 
     this.debounceTimers.set(file.path, timer);
@@ -231,7 +249,7 @@ export default class SidianPlugin extends Plugin {
     if (!this.shouldSync(file.path)) return;
     this.pendingPush.delete(file.path);
     this.pendingDeletions.add(file.path);
-    if (!this.isSyncing) void this.runSync();
+    this.updateStatusBar();
   }
 
   private async onFileRename(file: TAbstractFile, oldPath: string) {
@@ -241,7 +259,6 @@ export default class SidianPlugin extends Plugin {
     const toSynced = this.shouldSync(newPath);
 
     if (fromSynced && toSynced) {
-      // Chain renames: if A→B then B→C, collapse to A→C
       let origin = oldPath;
       for (const [from, to] of this.pendingRenames) {
         if (to === oldPath) { origin = from; this.pendingRenames.delete(from); break; }
@@ -255,14 +272,14 @@ export default class SidianPlugin extends Plugin {
     } else if (toSynced) {
       this.pendingPush.add(newPath);
     }
-    if (!this.isSyncing) void this.runSync();
+    this.updateStatusBar();
   }
 
   // ---------------------------------------------------------------------------
   // Sync cycle
   // ---------------------------------------------------------------------------
 
-  async runSync(opts: { fullPush?: boolean; manual?: boolean } = {}) {
+  async runSync(opts: { fullPush?: boolean; manual?: boolean; forcePaths?: Set<string> } = {}) {
     if (!this.validateSettings()) return;
     if (this.isSyncing) return;
 
@@ -272,17 +289,24 @@ export default class SidianPlugin extends Plugin {
       const state = await this.getSyncState();
       const isFirstSync = !state.cursor || opts.fullPush;
 
-      // Snapshot and clear queues so new events accumulate for the next cycle
-      const pushPaths = new Set(this.pendingPush);
+      // Snapshot queues — if forcePaths given (modal-triggered), only push those
+      let pushPaths: Set<string>;
+      if (opts.forcePaths) {
+        pushPaths = opts.forcePaths;
+        opts.forcePaths.forEach(p => this.pendingPush.delete(p));
+      } else {
+        pushPaths = new Set(this.pendingPush);
+        this.pendingPush.clear();
+      }
+
       const deletionPaths = new Set(this.pendingDeletions);
       const renamePairs = new Map(this.pendingRenames);
-      this.pendingPush.clear();
       this.pendingDeletions.clear();
       this.pendingRenames.clear();
 
       // Collect files to push
       let filesToPush: TFile[];
-      if (isFirstSync) {
+      if (isFirstSync && !opts.forcePaths) {
         filesToPush = this.app.vault.getFiles().filter((f) => this.shouldSync(f.path));
       } else {
         filesToPush = Array.from(pushPaths)
@@ -295,11 +319,11 @@ export default class SidianPlugin extends Plugin {
       ).filter((f): f is SyncFile => f !== null);
 
       if (pushFiles.length === 0 && deletionPaths.size === 0 && renamePairs.size === 0 && !isFirstSync) {
-        if (opts.manual) sidianNotice("Sidian: nothing to sync", null, 6000);
+        if (opts.manual) tideNotice("Tide: nothing to sync", null, 6000);
         return;
       }
 
-      const renames: RenameRecord[] = isFirstSync
+      const renames: RenameRecord[] = isFirstSync && !opts.forcePaths
         ? []
         : Array.from(renamePairs.entries()).map(([from, to]) => ({ from, to }));
 
@@ -310,7 +334,7 @@ export default class SidianPlugin extends Plugin {
         renames,
         deviceId: this.settings.deviceId,
         deviceLabel: this.settings.deviceLabel || `Obsidian (${getPlatformName()})`,
-        cursor: isFirstSync ? null : state.cursor,
+        cursor: isFirstSync && !opts.forcePaths ? null : state.cursor,
       };
 
       const res = await requestUrl({
@@ -326,16 +350,15 @@ export default class SidianPlugin extends Plugin {
 
       if (res.status === 402) {
         const err = res.json as Record<string, string> ?? {};
-        sidianNotice(`Sidian: plan limit reached — ${err.error ?? "upgrade your plan"}`, "red");
+        tideNotice(`Tide: plan limit reached — ${err.error ?? "upgrade your plan"}`, "red");
         return;
       }
 
       const isOk = res.status >= 200 && res.status < 300;
       if (!isOk) {
         const err = res.json as Record<string, string> ?? {};
-        sidianNotice(`Sidian: sync failed (${res.status}) — ${err.error ?? "unknown error"}`, "red");
-        console.error("[Sidian] server error", res.status, err);
-        // Re-queue failed items for next cycle
+        tideNotice(`Tide: sync failed (${res.status}) — ${err.error ?? "unknown error"}`, "red");
+        console.error("[Tide] server error", res.status, err);
         pushPaths.forEach((p) => this.pendingPush.add(p));
         deletionPaths.forEach((p) => this.pendingDeletions.add(p));
         renamePairs.forEach((to, from) => this.pendingRenames.set(from, to));
@@ -344,8 +367,7 @@ export default class SidianPlugin extends Plugin {
 
       const data: SyncResponse = res.json as SyncResponse;
 
-      // Handle conflicts — write Git-style conflict markers into the file in-place
-      // Binary conflicts fall back to a conflict copy (can't embed markers in binary)
+      // Handle conflicts
       const conflictPaths = new Set<string>();
       const conflictFiles: TFile[] = [];
       for (const conflict of data.conflicts ?? []) {
@@ -357,7 +379,7 @@ export default class SidianPlugin extends Plugin {
             const cpPath = conflictCopyPath(conflict.path, conflict.serverClientUpdatedAt);
             await this.ensureParentFolder(cpPath);
             await this.app.vault.createBinary(cpPath, base64ToArrayBuffer(localContent));
-            sidianNotice(`Sidian: binary conflict on "${conflict.path}" — your version saved as conflict copy`, "red");
+            tideNotice(`Tide: binary conflict on "${conflict.path}" — your version saved as conflict copy`, "red");
           } else {
             const localContent = await this.app.vault.read(localFile);
             const serverPulled = data.pull?.find((p) => p.path === conflict.path);
@@ -370,49 +392,48 @@ export default class SidianPlugin extends Plugin {
             conflictFiles.push(localFile);
           }
         } catch (e) {
-          console.error("[Sidian] failed to handle conflict for", conflict.path, e);
+          console.error("[Tide] failed to handle conflict for", conflict.path, e);
         }
       }
 
       if (conflictFiles.length > 0) {
         const n = conflictFiles.length;
-        const notice = sidianNotice(
-          `Sidian: ${n} conflict${n !== 1 ? "s" : ""} — click to resolve`,
+        const notice = tideNotice(
+          `Tide: ${n} conflict${n !== 1 ? "s" : ""} — click to resolve`,
           "red",
           0,
         );
-        notice.messageEl.addClass("sidian-notice-clickable");
+        notice.messageEl.addClass("tide-notice-clickable");
         notice.messageEl.addEventListener("click", () => {
           notice.hide();
           new ConflictModal(this.app, this, conflictFiles[0]).open();
         });
       }
 
-      // Handle pulled files — write to vault (skip paths already written as conflict markers)
+      // Write pulled files
       for (const pulled of data.pull ?? []) {
         if (conflictPaths.has(pulled.path)) continue;
         if (!this.shouldSync(pulled.path)) continue;
         try {
           await this.writePulledFile(pulled);
         } catch (e) {
-          console.error("[Sidian] failed to write pulled file", pulled.path, e);
+          console.error("[Tide] failed to write pulled file", pulled.path, e);
         }
       }
 
-      // Handle remote deletions — only delete if not locally modified this cycle
+      // Apply remote deletions
       for (const deletedPath of data.deletions ?? []) {
-        if (pushPaths.has(deletedPath)) continue; // locally modified, skip
+        if (pushPaths.has(deletedPath)) continue;
         const localFile = this.app.vault.getAbstractFileByPath(deletedPath);
         if (localFile instanceof TFile) {
           try {
             await this.app.fileManager.trashFile(localFile);
           } catch (e) {
-            console.error("[Sidian] failed to delete", deletedPath, e);
+            console.error("[Tide] failed to delete", deletedPath, e);
           }
         }
       }
 
-      // Store new cursor + stats
       if (data.newCursor) {
         await this.saveSyncState({
           cursor: data.newCursor,
@@ -424,40 +445,41 @@ export default class SidianPlugin extends Plugin {
       }
 
       if (data.errors && data.errors.length > 0) {
-        sidianNotice(`Sidian: synced with ${data.errors.length} error(s). Check console.`, "red", 8000);
-        console.error("[Sidian] sync errors", data.errors);
+        tideNotice(`Tide: synced with ${data.errors.length} error(s). Check console.`, "red", 8000);
+        console.error("[Tide] sync errors", data.errors);
       } else {
         const pulled = data.pull?.length ?? 0;
         const pushed = data.processed ?? 0;
-        if (pushed > 0) sidianNotice(`Sidian: ↑ ${pushed}`, "green", 8000);
-        if (pulled > 0) sidianNotice(`Sidian: ↓ ${pulled}`, "purple", 8000);
+        if (pushed > 0) tideNotice(`Tide: ↑ ${pushed}`, "green", 8000);
+        if (pulled > 0) tideNotice(`Tide: ↓ ${pulled}`, "purple", 8000);
         if (pushed === 0 && pulled === 0 && opts.manual) {
-          sidianNotice("Sidian: nothing to sync", null, 6000);
+          tideNotice("Tide: nothing to sync", null, 6000);
         }
       }
     } catch (e) {
-      sidianNotice("Sidian: sync failed. Check console.", "red");
-      console.error("[Sidian]", e);
+      tideNotice("Tide: sync failed. Check console.", "red");
+      console.error("[Tide]", e);
     } finally {
       this.isSyncing = false;
+      this.updateStatusBar();
     }
   }
 
   async syncActiveFile() {
     if (!this.validateSettings()) return;
     const active = this.app.workspace.getActiveFile();
-    if (!active) { new Notice("Sidian: no active file.", 6000); return; }
+    if (!active) { new Notice("Tide: no active file.", 6000); return; }
     this.pendingPush.add(active.path);
     await this.runSync({ manual: true });
   }
 
   async resolveConflictsInActiveFile() {
     const active = this.app.workspace.getActiveFile();
-    if (!active) { new Notice("Sidian: no active file."); return; }
-    if (active.extension !== "md") { new Notice("Sidian: only markdown files can have conflicts."); return; }
+    if (!active) { new Notice("Tide: no active file."); return; }
+    if (active.extension !== "md") { new Notice("Tide: only markdown files can have conflicts."); return; }
     const content = await this.app.vault.read(active);
     const blocks = parseConflicts(content);
-    if (blocks.length === 0) { new Notice("Sidian: no conflicts found in this file."); return; }
+    if (blocks.length === 0) { new Notice("Tide: no conflicts found in this file."); return; }
     new ConflictModal(this.app, this, active).open();
   }
 
@@ -468,8 +490,8 @@ export default class SidianPlugin extends Plugin {
       const c = await this.app.vault.read(f);
       if (c.includes("<<<<<<< Your changes")) results.push(f);
     }
-    if (results.length === 0) { new Notice("Sidian: no conflict files found."); return; }
-    new Notice(`Sidian: found ${results.length} file${results.length !== 1 ? "s" : ""} with conflicts`);
+    if (results.length === 0) { new Notice("Tide: no conflict files found."); return; }
+    new Notice(`Tide: found ${results.length} file${results.length !== 1 ? "s" : ""} with conflicts`);
     new ConflictModal(this.app, this, results[0]).open();
   }
 
@@ -500,14 +522,12 @@ export default class SidianPlugin extends Plugin {
         return { path: file.path, content, checksum, clientUpdatedAt, isBinary: false };
       }
     } catch (e) {
-      console.error("[Sidian] failed to read file", file.path, e);
+      console.error("[Tide] failed to read file", file.path, e);
       return null;
     }
   }
 
   private async writePulledFile(pulled: PullFile) {
-    // Suppress the modify event Obsidian fires after we write, so it doesn't
-    // get re-queued for push in the next cycle.
     this.suppressedPaths.add(pulled.path);
     window.setTimeout(() => this.suppressedPaths.delete(pulled.path), DEBOUNCE_MS + 500);
 
@@ -579,7 +599,7 @@ export default class SidianPlugin extends Plugin {
     const raw = ((await this.loadData()) ?? {}) as Record<string, unknown>;
     const { __syncStates: _unused, ...settingsRaw } = raw;
     void _unused;
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw) as SidianSettings;
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw) as TideSettings;
   }
 
   async saveSettings() {
@@ -601,12 +621,196 @@ export default class SidianPlugin extends Plugin {
     await this.saveData({ ...raw, __syncStates: { ...states, [this.settings.siteId]: state } });
   }
 
+  async fetchStatus(): Promise<StatusInfo | null> {
+    const { apiKey, siteId } = this.settings;
+    if (!apiKey || !siteId) return null;
+    try {
+      const res = await requestUrl({
+        url: `${API_URL}/api/v1/status?siteId=${encodeURIComponent(siteId)}`,
+        method: "GET",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        throw: false,
+      });
+      if (res.status < 200 || res.status >= 300) return null;
+      return res.json as StatusInfo;
+    } catch {
+      return null;
+    }
+  }
+
   private validateSettings(): boolean {
     if (!this.settings.apiKey || !this.settings.siteId) {
-      new Notice("Sidian: configure your API key and Site ID in settings.");
+      new Notice("Tide: configure your API key and Site ID in settings.");
       return false;
     }
     return true;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Publish modal
+// ---------------------------------------------------------------------------
+
+class PublishModal extends Modal {
+  private plugin: TidePlugin;
+  private siteName = "";
+  private pendingFiles: TFile[] = [];
+  private selected = new Set<string>();
+  private filterQuery = "";
+
+  constructor(app: App, plugin: TidePlugin) {
+    super(app);
+    this.plugin = plugin;
+    this.modalEl.addClass("tide-publish-modal");
+    this.setTitle("Publish changes");
+  }
+
+  async onOpen() {
+    const { contentEl } = this;
+    contentEl.createEl("p", { text: "Loading…", cls: "tide-publish-loading" });
+
+    const info = await this.plugin.fetchStatus();
+    this.siteName = info?.site.name ?? "your site";
+
+    this.pendingFiles = Array.from(this.plugin.pendingPush)
+      .map(p => this.app.vault.getAbstractFileByPath(p))
+      .filter((f): f is TFile => f instanceof TFile)
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    this.selected = new Set(this.pendingFiles.map(f => f.path));
+
+    contentEl.empty();
+    this.render();
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+
+  private render() {
+    const { contentEl } = this;
+    contentEl.empty();
+
+    // Header: "Publishing to [site-name]" + filter input
+    const headerRow = contentEl.createDiv({ cls: "tide-publish-header-row" });
+    const siteInfo = headerRow.createDiv({ cls: "tide-publish-site-info" });
+    siteInfo.createSpan({ text: "Publishing to ", cls: "tide-publish-to-label" });
+    siteInfo.createSpan({ text: this.siteName, cls: "tide-publish-site-name" });
+
+    const filterInput = headerRow.createEl("input", {
+      attr: { type: "text", placeholder: "Filter…" },
+      cls: "tide-publish-filter",
+    });
+    filterInput.value = this.filterQuery;
+    filterInput.addEventListener("input", () => {
+      this.filterQuery = filterInput.value;
+      renderList();
+      updateCount();
+    });
+
+    // Section heading + select controls
+    const sectionHeader = contentEl.createDiv({ cls: "tide-publish-section-header" });
+    sectionHeader.createDiv({ text: "Changed", cls: "tide-publish-section-title" });
+
+    const sectionActions = sectionHeader.createDiv({ cls: "tide-publish-section-actions" });
+    const selectedCountEl = sectionActions.createSpan({ cls: "tide-publish-selected-count" });
+
+    const updateCount = () => {
+      const visible = this.filteredFiles();
+      const sel = visible.filter(f => this.selected.has(f.path)).length;
+      selectedCountEl.setText(`${sel}/${visible.length} selected`);
+    };
+    updateCount();
+
+    const selectAllBtn = sectionActions.createEl("button", { text: "Select all", cls: "tide-publish-link-btn" });
+    selectAllBtn.addEventListener("click", () => {
+      this.filteredFiles().forEach(f => this.selected.add(f.path));
+      updateCount();
+      updatePublishBtn();
+      renderList();
+    });
+
+    const deselectAllBtn = sectionActions.createEl("button", { text: "Deselect all", cls: "tide-publish-link-btn" });
+    deselectAllBtn.addEventListener("click", () => {
+      this.filteredFiles().forEach(f => this.selected.delete(f.path));
+      updateCount();
+      updatePublishBtn();
+      renderList();
+    });
+
+    // File list
+    const listEl = contentEl.createDiv({ cls: "tide-publish-list" });
+
+    const renderList = () => {
+      listEl.empty();
+      const files = this.filteredFiles();
+
+      if (files.length === 0) {
+        const msg = this.pendingFiles.length === 0
+          ? "Nothing to publish — all files are up to date."
+          : "No files match your filter.";
+        listEl.createDiv({ text: msg, cls: "tide-publish-empty" });
+        return;
+      }
+
+      for (const file of files) {
+        const row = listEl.createDiv({ cls: "tide-publish-row" });
+
+        const cb = row.createEl("input", { attr: { type: "checkbox" }, cls: "tide-publish-checkbox" }) as HTMLInputElement;
+        cb.checked = this.selected.has(file.path);
+        cb.addEventListener("change", () => {
+          if (cb.checked) this.selected.add(file.path);
+          else this.selected.delete(file.path);
+          updateCount();
+          updatePublishBtn();
+        });
+
+        const pathEl = row.createDiv({ cls: "tide-publish-path" });
+        const folderPath = file.parent?.path ?? "";
+        if (folderPath && folderPath !== "/") {
+          pathEl.createSpan({ text: folderPath + "/", cls: "tide-publish-folder" });
+        }
+        pathEl.createSpan({ text: file.name, cls: "tide-publish-filename" });
+
+        row.addEventListener("click", (e) => {
+          if (e.target === cb) return;
+          cb.checked = !cb.checked;
+          cb.dispatchEvent(new Event("change"));
+        });
+      }
+    };
+
+    renderList();
+
+    // Footer
+    const footer = contentEl.createDiv({ cls: "tide-publish-footer" });
+
+    const cancelBtn = footer.createEl("button", { text: "Cancel", cls: "tide-publish-cancel-btn" });
+    cancelBtn.addEventListener("click", () => this.close());
+
+    const publishBtn = footer.createEl("button", { cls: "tide-publish-publish-btn" }) as HTMLButtonElement;
+
+    const updatePublishBtn = () => {
+      const n = this.selected.size;
+      publishBtn.textContent = `Publish${n > 0 ? ` (${n})` : ""}`;
+      publishBtn.disabled = n === 0;
+    };
+    updatePublishBtn();
+
+    publishBtn.addEventListener("click", async () => {
+      if (this.selected.size === 0) return;
+      publishBtn.textContent = "Publishing…";
+      publishBtn.disabled = true;
+      const toSync = new Set(this.selected);
+      this.close();
+      await this.plugin.runSync({ manual: true, forcePaths: toSync });
+    });
+  }
+
+  private filteredFiles(): TFile[] {
+    if (!this.filterQuery) return this.pendingFiles;
+    const q = this.filterQuery.toLowerCase();
+    return this.pendingFiles.filter(f => f.path.toLowerCase().includes(q));
   }
 }
 
@@ -684,17 +888,17 @@ function parseConflicts(content: string): ConflictBlock[] {
 }
 
 class ConflictModal extends Modal {
-  private plugin: SidianPlugin;
+  private plugin: TidePlugin;
   private file: TFile;
   private content = "";
   private blocks: ConflictBlock[] = [];
   private index = 0;
 
-  constructor(app: App, plugin: SidianPlugin, file: TFile) {
+  constructor(app: App, plugin: TidePlugin, file: TFile) {
     super(app);
     this.plugin = plugin;
     this.file = file;
-    this.modalEl.addClass("sidian-conflict-modal");
+    this.modalEl.addClass("tide-conflict-modal");
   }
 
   async onOpen() {
@@ -719,49 +923,45 @@ class ConflictModal extends Modal {
     const diff = diffLines(block.mine, block.theirs);
     const hunks = buildHunks(diff);
 
-    // Header
-    const header = contentEl.createDiv({ cls: "sidian-conflict-header" });
-    header.createEl("span", { text: this.file.basename, cls: "sidian-conflict-filename" });
+    const header = contentEl.createDiv({ cls: "tide-conflict-header" });
+    header.createEl("span", { text: this.file.basename, cls: "tide-conflict-filename" });
     header.createEl("span", {
       text: `${this.index + 1} / ${this.blocks.length}`,
-      cls: "sidian-conflict-counter",
+      cls: "tide-conflict-counter",
     });
 
-    // Legend
-    const legend = contentEl.createDiv({ cls: "sidian-conflict-legend" });
-    legend.createEl("span", { text: "− Your version", cls: "sidian-legend-mine" });
-    legend.createEl("span", { text: "+ Server version", cls: "sidian-legend-theirs" });
+    const legend = contentEl.createDiv({ cls: "tide-conflict-legend" });
+    legend.createEl("span", { text: "− Your version", cls: "tide-legend-mine" });
+    legend.createEl("span", { text: "+ Server version", cls: "tide-legend-theirs" });
 
-    // Unified diff view
-    const diffEl = contentEl.createEl("pre", { cls: "sidian-conflict-diff" });
+    const diffEl = contentEl.createEl("pre", { cls: "tide-conflict-diff" });
     if (hunks.length === 0) {
-      diffEl.createEl("div", { text: "(no differences detected)", cls: "sidian-diff-separator" });
+      diffEl.createEl("div", { text: "(no differences detected)", cls: "tide-diff-separator" });
     } else {
       for (const item of hunks) {
         if (item.type === "separator") {
           diffEl.createEl("div", {
             text: `··· ${item.skipped} unchanged line${item.skipped === 1 ? "" : "s"} ···`,
-            cls: "sidian-diff-separator",
+            cls: "tide-diff-separator",
           });
         } else if (item.line) {
           const l = item.line;
-          const row = diffEl.createEl("div", { cls: `sidian-diff-line sidian-diff-${l.type}` });
+          const row = diffEl.createEl("div", { cls: `tide-diff-line tide-diff-${l.type}` });
           row.createEl("span", {
             text: l.type === "mine" ? "−" : l.type === "theirs" ? "+" : " ",
-            cls: "sidian-diff-prefix",
+            cls: "tide-diff-prefix",
           });
           row.createEl("span", { text: l.text });
         }
       }
     }
 
-    // Buttons
-    const footer = contentEl.createDiv({ cls: "sidian-conflict-footer" });
+    const footer = contentEl.createDiv({ cls: "tide-conflict-footer" });
 
-    const keepMine = footer.createEl("button", { text: "Keep mine", cls: "sidian-btn-mine" });
+    const keepMine = footer.createEl("button", { text: "Keep mine", cls: "tide-btn-mine" });
     keepMine.addEventListener("click", () => { void this.choose("mine"); });
 
-    const keepTheirs = footer.createEl("button", { text: "Keep theirs", cls: "sidian-btn-theirs" });
+    const keepTheirs = footer.createEl("button", { text: "Keep theirs", cls: "tide-btn-theirs" });
     keepTheirs.addEventListener("click", () => { void this.choose("theirs"); });
   }
 
@@ -775,7 +975,7 @@ class ConflictModal extends Modal {
       await this.app.vault.modify(this.file, this.content);
       this.plugin.pendingPush.add(this.file.path);
       this.close();
-      new Notice(`Sidian: all conflicts resolved in "${this.file.basename}" — syncing…`);
+      new Notice(`Tide: all conflicts resolved in "${this.file.basename}" — syncing…`);
       void this.plugin.runSync();
     } else {
       if (this.index >= this.blocks.length) this.index = this.blocks.length - 1;
@@ -788,10 +988,10 @@ class ConflictModal extends Modal {
 // Settings tab
 // ---------------------------------------------------------------------------
 
-class SidianSettingTab extends PluginSettingTab {
-  plugin: SidianPlugin;
+class TideSettingTab extends PluginSettingTab {
+  plugin: TidePlugin;
 
-  constructor(app: App, plugin: SidianPlugin) {
+  constructor(app: App, plugin: TidePlugin) {
     super(app, plugin);
     this.plugin = plugin;
   }
@@ -801,8 +1001,8 @@ class SidianSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     // Branded header
-    const header = containerEl.createDiv({ cls: "sidian-settings-header" });
-    const logoWrap = header.createDiv({ cls: "sidian-settings-logo" });
+    const header = containerEl.createDiv({ cls: "tide-settings-header" });
+    const logoWrap = header.createDiv({ cls: "tide-settings-logo" });
     const svg = logoWrap.createSvg("svg", { attr: { xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 32 32", width: "32", height: "32" } });
     svg.createSvg("rect", { attr: { width: "32", height: "32", rx: "7", fill: "#09090b" } });
     svg.createSvg("polygon", { attr: { points: "11,6 21,6 25,13 7,13", fill: "#a78bfa" } });
@@ -813,8 +1013,8 @@ class SidianSettingTab extends PluginSettingTab {
     svg.createSvg("line", { attr: { x1: "7", y1: "13", x2: "25", y2: "13", stroke: "#09090b", "stroke-width": "0.8" } });
     svg.createSvg("line", { attr: { x1: "16", y1: "13", x2: "16", y2: "28", stroke: "#09090b", "stroke-width": "0.5", opacity: "0.4" } });
     const titleWrap = header.createDiv();
-    titleWrap.createDiv({ text: "Sidian", cls: "sidian-settings-title" });
-    titleWrap.createDiv({ text: "Private publishing for Obsidian", cls: "sidian-settings-subtitle" });
+    titleWrap.createDiv({ text: "Tide", cls: "tide-settings-title" });
+    titleWrap.createDiv({ text: "Publish your vault to sidian.app", cls: "tide-settings-subtitle" });
 
     // ── Account ──────────────────────────────────────────────────────────────
     new Setting(containerEl).setName("Account").setHeading();
@@ -822,12 +1022,13 @@ class SidianSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("API key")
       .setDesc("Found in your Sidian dashboard under Settings → API")
-      .addText((text) =>
+      .addText((text) => {
         text
           .setPlaceholder("sidian_…")
           .setValue(this.plugin.settings.apiKey)
-          .onChange(async (v) => { this.plugin.settings.apiKey = v.trim(); await this.plugin.saveSettings(); })
-      );
+          .onChange(async (v) => { this.plugin.settings.apiKey = v.trim(); await this.plugin.saveSettings(); });
+        text.inputEl.type = "password";
+      });
 
     new Setting(containerEl)
       .setName("Site ID")
@@ -839,7 +1040,6 @@ class SidianSettingTab extends PluginSettingTab {
           .onChange(async (v) => { this.plugin.settings.siteId = v.trim(); await this.plugin.saveSettings(); })
       );
 
-    // Connection status (async — fills in after fetch)
     const statusSetting = new Setting(containerEl)
       .setName("Connection")
       .setDesc("—")
@@ -847,7 +1047,7 @@ class SidianSettingTab extends PluginSettingTab {
         btn.setButtonText("Test").onClick(async () => {
           btn.setButtonText("…").setDisabled(true);
           try {
-            const info = await this.fetchStatus();
+            const info = await this.plugin.fetchStatus();
             if (info) {
               statusSetting.setDesc(`✓ Connected — ${info.site.name} · ${info.user.plan} plan`);
             } else {
@@ -859,9 +1059,8 @@ class SidianSettingTab extends PluginSettingTab {
         })
       );
 
-    // Auto-fetch status if credentials look set
     if (this.plugin.settings.apiKey && this.plugin.settings.siteId) {
-      void this.fetchStatus().then((info) => {
+      void this.plugin.fetchStatus().then((info) => {
         if (info) statusSetting.setDesc(`✓ ${info.site.name} · ${info.user.plan} plan`);
         else statusSetting.setDesc("✗ Invalid credentials");
       });
@@ -884,8 +1083,8 @@ class SidianSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Sync").setHeading();
 
     new Setting(containerEl)
-      .setName("Auto-sync")
-      .setDesc("Sync automatically when files change and on a timer")
+      .setName("Background auto-sync")
+      .setDesc("Automatically push pending changes and pull from other devices on an interval")
       .addToggle((toggle) =>
         toggle
           .setValue(this.plugin.settings.autoSync)
@@ -949,7 +1148,7 @@ class SidianSettingTab extends PluginSettingTab {
         .setName("Last sync")
         .setDesc(`${lastSync}${statSuffix}`)
         .addButton((btn) =>
-          btn.setButtonText("Sync now").onClick(() => { void this.plugin.runSync({ manual: true }); })
+          btn.setButtonText("Publish now").onClick(() => { new PublishModal(this.app, this.plugin).open(); })
         );
 
       new Setting(containerEl)
@@ -959,23 +1158,6 @@ class SidianSettingTab extends PluginSettingTab {
           btn.setButtonText("Reset & sync").setWarning().onClick(() => { void this.plugin.runSync({ fullPush: true, manual: true }); })
         );
     });
-  }
-
-  private async fetchStatus(): Promise<StatusInfo | null> {
-    const { apiKey, siteId } = this.plugin.settings;
-    if (!apiKey || !siteId) return null;
-    try {
-      const res = await requestUrl({
-        url: `${API_URL}/api/v1/status?siteId=${encodeURIComponent(siteId)}`,
-        method: "GET",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        throw: false,
-      });
-      if (res.status < 200 || res.status >= 300) return null;
-      return res.json as StatusInfo;
-    } catch {
-      return null;
-    }
   }
 }
 
